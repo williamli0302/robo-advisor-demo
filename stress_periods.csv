@@ -1,0 +1,7 @@
+Period,Strategy,Period_Return,Period_Max_DD
+2020_COVID_Crash_Rebound,Robo_IVP_Trend,7.06%,-7.53%
+2020_COVID_Crash_Rebound,Fixed_60_40,15.51%,-18.86%
+2020_COVID_Crash_Rebound,SPY_Buy_Hold,17.24%,-33.72%
+2022_Rate_Hike_Bear,Robo_IVP_Trend,-8.06%,-12.53%
+2022_Rate_Hike_Bear,Fixed_60_40,-16.56%,-20.86%
+2022_Rate_Hike_Bear,SPY_Buy_Hold,-18.65%,-24.50%
