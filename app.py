@@ -65,9 +65,9 @@ with st.sidebar:
 m_robo = calc_metrics(nav_df["Robo_IVP_Trend"])
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Robo 期末淨值", m_robo["期末淨值"])
-c2.metric("夏普比率", m_robo["夏普比率"], "高於 60/40 (0.84) 與 SPY (0.80)")
-c3.metric("最大回撤 (MDD)", m_robo["最大回撤 (MDD)"], "遠淺於 SPY (-33.72%)", delta_color="inverse")
-c4.metric("總交易筆數", f"{len(trades_df)} 筆", f"總成本 ${trades_df['fee_tax'].sum():,.2f}")
+c2.metric("夏普比率", m_robo["夏普比率"])
+c3.metric("最大回撤 (MDD)", m_robo["最大回撤 (MDD)"])
+c4.metric("總交易筆數", f"{len(trades_df)} 筆")
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "回測績效與曲線",
