@@ -124,7 +124,7 @@ with tab2:
     st.dataframe(show_stress, use_container_width=True, hide_index=True)
 
     st.divider()
-    st.subheader("參數敏感度互動查詢（點選均線天數 × 偏離門檻）")
+    st.subheader("參數敏感度互動查詢")
     col_s1, col_s2 = st.columns(2)
     ma_opts = sorted(sens_df["MA_Window"].unique().tolist())
     drift_opts = sens_df["Drift_Threshold"].unique().tolist()
@@ -142,7 +142,6 @@ with tab2:
 
     st.write("完整 9 組參數敏感度對照表：")
     st.dataframe(sens_df, use_container_width=True, hide_index=True)
-    st.info("觀察重點：均線 60/120/200 日與偏離門檻 3%/5%/8% 下，CAGR 皆落在 4.99%～5.28%、夏普 0.95～1.02，證明策略非單點過度擬合。")
 
 # ==================== Tab 3: 交易紀錄稽核 ====================
 with tab3:
@@ -185,7 +184,7 @@ with tab4:
 
 # ==================== Tab 5: 互動參數模擬器 ====================
 with tab5:
-    st.subheader("互動式假設參數模擬器（可點選預設情境或拉滑桿微調）")
+    st.subheader("互動式假設參數模擬器")
     st.caption("此區塊提供即時複利試算，與上方歷史回測快照分開。")
 
     col_ctrl, col_chart = st.columns([1, 2])
