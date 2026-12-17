@@ -6,7 +6,8 @@ import pandas as pd
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
-OUT_DIR = BASE_DIR / "outputs"
+OUT_DIR = BASE_DIR / "outputs" if (BASE_DIR / "outputs" / "run_config.json").exists() else BASE_DIR
+
 
 st.set_page_config(
     page_title="跨資產理財機器人 Demo",
