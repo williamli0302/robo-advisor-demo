@@ -13,7 +13,7 @@ st.set_page_config(
     layout="wide",
 )
 
-st.title("跨資產動態風險預算理財機器人")
+st.title("跨資產動態風險理財機器人")
 st.caption("IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡（2017-06-01 ~ 2026-11-30）")
 
 @st.cache_data
