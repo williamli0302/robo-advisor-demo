@@ -8,13 +8,21 @@ import streamlit as st
 BASE_DIR = Path(__file__).resolve().parent
 OUT_DIR = BASE_DIR / "outputs" if (BASE_DIR / "outputs" / "run_config.json").exists() else BASE_DIR
 
+APP_VERSION = "v1.1"
+DATA_CUTOFF = "2026-11-30"
+REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
+
 st.set_page_config(
     page_title="跨資產理財機器人 Demo",
     layout="wide",
 )
 
 st.title("跨資產動態風險理財機器人")
-st.caption("IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡（2017-06-01 ~ 2026-11-30）")
+st.caption(
+    f"IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡 "
+    f"（資料截至 {DATA_CUTOFF}｜{APP_VERSION}）"
+)
+
 
 @st.cache_data
 def load_artifacts():
@@ -27,11 +35,18 @@ def load_artifacts():
     sens_df = pd.read_csv(OUT_DIR / "sensitivity_grid.csv")
     return cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df
 
+
 try:
     cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df = load_artifacts()
 except Exception as e:
     st.error(f"讀取檔案失敗，請確認所有資料檔已上傳至 GitHub。錯誤訊息：{e}")
     st.stop()
+
+
+def sanitize_config(raw_cfg: dict) -> dict:
+    hidden_keys = {"output_dir", "outputs_dir", "cache_dir", "yf_cache", "raw_path"}
+    return {k: v for k, v in raw_cfg.items() if k not in hidden_keys}
+
 
 def calc_metrics_raw(s: pd.Series) -> dict:
     dr = s.pct_change().dropna()
@@ -40,13 +55,37 @@ def calc_metrics_raw(s: pd.Series) -> dict:
     vol = dr.std() * (252.0 ** 0.5)
     sharpe = (dr.mean() * 252.0) / vol if vol > 0 else 0.0
     mdd = (s / s.cummax() - 1.0).min()
+    calmar = (cagr / abs(mdd)) if mdd < 0 else 0.0
+
+    # 修復時間（以交易日換算近似月數，若已回到前高則為 0.0）
+    running_max = s.cummax()
+    peak_idx = running_max.idxmax()
+    post_peak = s.loc[peak_idx:]
+    recovery_months = 0.0
+    if len(post_peak) > 1 and post_peak.iloc[-1] < running_max.loc[peak_idx]:
+        trough_idx = post_peak.idxmin()
+        recovery_months = round((len(s.loc[trough_idx:]) / 21.0), 1)
+
+    annual_ret = s.resample("YE").last().pct_change().dropna()
+    worst_yr = float(annual_ret.min()) if not annual_ret.empty else 0.0
+    best_yr = float(annual_ret.max()) if not annual_ret.empty else 0.0
+
+    roll_3y = (s / s.shift(252 * 3) - 1.0).dropna()
+    worst_3y = float(roll_3y.min()) if not roll_3y.empty else 0.0
+
     return {
         "final": float(s.iloc[-1]),
         "cagr": float(cagr),
         "vol": float(vol),
         "sharpe": float(sharpe),
         "mdd": float(mdd),
+        "calmar": float(calmar),
+        "recovery_months": recovery_months,
+        "worst_yr": worst_yr,
+        "best_yr": best_yr,
+        "worst_3y": worst_3y,
     }
+
 
 def format_metrics(m: dict) -> dict:
     return {
@@ -55,42 +94,59 @@ def format_metrics(m: dict) -> dict:
         "年化波動度": f"{m['vol']:.2%}",
         "夏普比率": f"{m['sharpe']:.2f}",
         "最大回撤 (MDD)": f"{m['mdd']:.2%}",
+        "Calmar 比率": f"{m['calmar']:.2f}",
+        "最差單年": f"{m['worst_yr']:.2%}",
+        "最佳單年": f"{m['best_yr']:.2%}",
+        "滾動3年最差": f"{m['worst_3y']:.2%}",
     }
 
-# 側邊欄：策略與可重現性摘要
+
+clean_cfg = sanitize_config(cfg)
+
+# 側邊欄
 with st.sidebar:
     st.header("策略設定與可重現性")
-    st.write(f"**標的池：** {', '.join(cfg['tickers'])}")
-    st.write(f"**回測起日：** `{cfg['backtest_start']}`")
-    st.write(f"**初始本金：** `${cfg['initial_capital']:,.0f}`")
-    st.write(f"**波動度窗期：** `{cfg['vol_window']}` 日")
-    st.write(f"**均線濾網：** `{cfg['ma_window']}` 日（跌破減半轉 SHV）")
-    st.write(f"**SHV 上限：** `{cfg['max_shv_weight']:.0%}`")
-    st.write(f"**再平衡門檻：** `±{cfg['drift_threshold']:.0%}`")
-    st.write(f"**手續費 / 滑價：** 各 `{cfg['fee_rate']:.2%}`")
-    st.write(f"**隨機種子 (Seed)：** `{cfg['seed']}`")
+    st.caption(f"版本：{APP_VERSION} ｜ 資料截至：{DATA_CUTOFF}")
+    st.write(f"**標的池：** {', '.join(clean_cfg['tickers'])}")
+    st.write(f"**回測起日：** `{clean_cfg['backtest_start']}`")
+    st.write(f"**初始本金：** `${clean_cfg['initial_capital']:,.0f}`")
+    st.write(f"**波動度窗期：** `{clean_cfg['vol_window']}` 日")
+    st.write(f"**均線濾網：** `{clean_cfg['ma_window']}` 日（跌破減半轉 SHV）")
+    st.write(f"**SHV 上限：** `{clean_cfg['max_shv_weight']:.0%}`")
+    st.write(f"**再平衡門檻：** `±{clean_cfg['drift_threshold']:.0%}`")
+    st.write(f"**手續費 / 滑價：** 各 `{clean_cfg['fee_rate']:.2%}`")
+    if "seed" in clean_cfg:
+        st.write(f"**隨機種子 (Seed)：** `{clean_cfg['seed']}`（供模擬／抽樣重現）")
+    st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
-# 動態計算三組策略基準數值，避免手填常數與表格不一致
+# 頂部關鍵指標卡 + 名詞小註解
 raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
 raw_6040 = calc_metrics_raw(nav_df["Fixed_60_40"])
 raw_spy = calc_metrics_raw(nav_df["SPY_Buy_Hold"])
 
-# 頂部關鍵指標卡
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}")
-c2.metric("夏普比率", f"{raw_robo['sharpe']:.2f}")
-c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}")
-c4.metric("總交易筆數", f"{len(trades_df)} 筆")
+c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}", help="回測期間結束時的帳戶總淨值")
+c2.metric("夏普比率", f"{raw_robo['sharpe']:.2f}", help="每承擔 1 單位總波動所換得的超額報酬，越高越穩")
+c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌到谷底的最大跌幅，越接近 0% 代表跌幅越淺")
+c4.metric("總交易筆數", f"{len(trades_df)} 筆", help="回測期間實際執行的買賣成交紀錄總數")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+# 首頁結論摘要（回答適合誰、不適合誰、一句話定位）
+st.info(
+    "**一句話定位：** 以較低年化報酬換取約一半等級的最大回撤控管。\n\n"
+    "- **適合誰：** 重視回撤控制、希望在震盪市降低砍倉壓力的投資人。\n"
+    "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上回撤的投資人。"
+)
+
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "回測績效與曲線",
     "壓力區間與敏感度",
     "交易紀錄稽核",
     "參數快照 (JSON)",
     "互動參數模擬",
+    "方法與假設",
 ])
 
-# ==================== Tab 1: 回測績效與曲線 ====================
+# ==================== Tab 1 ====================
 with tab1:
     st.subheader("互動式淨值 / 回撤曲線")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 2])
@@ -108,7 +164,7 @@ with tab1:
             dd_df = (sub_nav / sub_nav.cummax() - 1.0) * 100.0
             st.area_chart(dd_df, height=380)
 
-        st.subheader("所選區間三組策略績效比較表")
+        st.subheader("所選區間績效與抗跌指標比較表")
         comp_rows = []
         label_map = {
             "Robo_IVP_Trend": "Robo_IVP_Trend（本專案策略）",
@@ -120,6 +176,7 @@ with tab1:
             row.update(format_metrics(calc_metrics_raw(sub_nav[name])))
             comp_rows.append(row)
         st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
+        st.caption("CAGR：年化複合成長率；Calmar：CAGR ÷ |MDD|，衡量單位回撤換得的年化報酬。")
     else:
         st.warning("請至少勾選一項策略。")
 
@@ -128,7 +185,7 @@ with tab1:
     if chart_file.exists():
         st.image(str(chart_file), use_container_width=True)
 
-# ==================== Tab 2: 壓力區間與敏感度 ====================
+# ==================== Tab 2 ====================
 with tab2:
     st.subheader("極端市場壓力區間拆解")
     periods = stress_df["Period"].unique().tolist()
@@ -142,8 +199,8 @@ with tab2:
     ma_opts = sorted(sens_df["MA_Window"].unique().tolist())
     drift_opts = sens_df["Drift_Threshold"].unique().tolist()
 
-    default_ma = cfg.get("ma_window", 120)
-    default_drift = f"{int(round(cfg.get('drift_threshold', 0.05) * 100))}%"
+    default_ma = clean_cfg.get("ma_window", 120)
+    default_drift = f"{int(round(clean_cfg.get('drift_threshold', 0.05) * 100))}%"
 
     sel_ma = col_s1.radio("均線天數 (MA_Window)", ma_opts, index=ma_opts.index(default_ma) if default_ma in ma_opts else 0, horizontal=True)
     sel_drift = col_s2.radio("再平衡偏離門檻 (Drift_Threshold)", drift_opts, index=drift_opts.index(default_drift) if default_drift in drift_opts else 0, horizontal=True)
@@ -156,10 +213,9 @@ with tab2:
         m2.metric("夏普比率 (Sharpe)", r["Sharpe"])
         m3.metric("最大回撤 (Max_DD)", r["Max_DD"])
 
-    st.write("完整 9 組參數敏感度對照表：")
     st.dataframe(sens_df, use_container_width=True, hide_index=True)
 
-# ==================== Tab 3: 交易紀錄稽核 ====================
+# ==================== Tab 3 ====================
 with tab3:
     st.subheader("交易紀錄查詢與稽核（Trades Audit）")
     src = st.radio("選擇策略交易明細", [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"], horizontal=True)
@@ -171,8 +227,7 @@ with tab3:
     sel_side = col_b.multiselect("篩選買賣方向", ["BUY", "SELL"], default=["BUY", "SELL"])
     years_avail = sorted(t_df["exec_date"].astype(str).str[:4].unique().tolist())
     sel_years = col_c.multiselect("篩選年份", years_avail, default=years_avail)
-
-    reason_kw = st.text_input("搜尋交易原因關鍵字（選填，例如：rebalance、initial）", "")
+    reason_kw = st.text_input("搜尋交易原因關鍵字（選填）", "")
 
     filtered = t_df[
         t_df["ticker"].isin(sel_tickers)
@@ -188,20 +243,20 @@ with tab3:
     csv_bytes = filtered.to_csv(index=False).encode("utf-8-sig")
     st.download_button("下載篩選後的交易紀錄 CSV", csv_bytes, file_name="filtered_trades.csv", mime="text/csv")
 
-# ==================== Tab 4: 參數快照 ====================
+# ==================== Tab 4 ====================
 with tab4:
-    st.subheader("執行參數快照（run_config.json）")
+    st.subheader("執行參數快照（已移除本機路徑與快取欄位）")
     view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
     if view_mode == "JSON 結構":
-        st.json(cfg)
+        st.json(clean_cfg)
     else:
-        cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in cfg.items()]
+        cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
         st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
 
-# ==================== Tab 5: 互動參數模擬器 ====================
+# ==================== Tab 5 ====================
 with tab5:
     st.subheader("互動式假設參數模擬器")
-    st.caption("此區塊提供即時複利試算，與上方歷史回測快照分開。")
+    st.caption("未計通膨、稅費與市場序列波動；實際結果會有上下起伏。")
 
     robo_cagr_pct = round(raw_robo["cagr"] * 100.0, 2)
     f6040_cagr_pct = round(raw_6040["cagr"] * 100.0, 2)
@@ -223,17 +278,14 @@ with tab5:
     with col_ctrl:
         preset = st.radio("一鍵套用策略報酬假設", preset_labels, horizontal=False)
         default_rate = rate_map.get(preset, robo_cagr_pct)
-
-        init_cap = st.slider("初始本金 ($)", min_value=10000, max_value=1000000, value=int(cfg["initial_capital"]), step=10000)
-        monthly_add = st.slider("每月投入金額 ($)", min_value=0, max_value=50000, value=3000, step=1000)
-        exp_cagr = st.slider("策略假設年化報酬率 (%)", min_value=0.0, max_value=20.0, value=float(default_rate), step=0.01)
-        bench_cagr = st.slider("基準假設年化報酬率 (%)", min_value=0.0, max_value=20.0, value=float(f6040_cagr_pct), step=0.01)
-        horizon_yrs = st.slider("投資期間（年）", min_value=1, max_value=30, value=10, step=1)
+        init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(clean_cfg["initial_capital"]), 10000)
+        monthly_add = st.slider("每月投入金額 ($)", 0, 50000, 3000, 1000)
+        exp_cagr = st.slider("策略假設年化報酬率 (%)", 0.0, 20.0, float(default_rate), 0.01)
+        bench_cagr = st.slider("基準假設年化報酬率 (%)", 0.0, 20.0, float(f6040_cagr_pct), 0.01)
+        horizon_yrs = st.slider("投資期間（年）", 1, 30, 10, 1)
 
     years_arr = list(range(0, horizon_yrs + 1))
-    r_s = exp_cagr / 100.0 / 12.0
-    r_b = bench_cagr / 100.0 / 12.0
-
+    r_s, r_b = exp_cagr / 100.0 / 12.0, bench_cagr / 100.0 / 12.0
     strat_vals, bench_vals = [], []
     for y in years_arr:
         m = y * 12
@@ -246,12 +298,7 @@ with tab5:
             strat_vals.append(round(s_val, 2))
             bench_vals.append(round(b_val, 2))
 
-    sim_df = pd.DataFrame({
-        "投資年數": years_arr,
-        "策略預估淨值": strat_vals,
-        "基準預估淨值": bench_vals,
-    }).set_index("投資年數")
-
+    sim_df = pd.DataFrame({"投資年數": years_arr, "策略預估淨值": strat_vals, "基準預估淨值": bench_vals}).set_index("投資年數")
     with col_chart:
         st.line_chart(sim_df, height=340)
         k1, k2, k3 = st.columns(3)
@@ -259,11 +306,21 @@ with tab5:
         k2.metric("期末基準預估淨值", f"${bench_vals[-1]:,.2f}")
         k3.metric("期末差距", f"${strat_vals[-1] - bench_vals[-1]:+,.2f}")
 
-# 風險揭露與方法論邊界
+# ==================== Tab 6 ====================
+with tab6:
+    st.subheader("方法論與假設揭露")
+    st.markdown(
+        "- **價格資料：** 以 ETF 歷史日線為基礎（請於本機回測腳本確認使用還原股息調整後收盤價與抓取日期）。\n"
+        "- **執行時點：** 訊號依收盤計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
+        "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
+        "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
+        "- **交易成本：** 手續費與滑價各設 `0.05%` 作為簡化摩擦假設。\n"
+        "- **稅務與限制：** 未計入股息預扣稅、資本利得稅與匯率轉換成本；目前為全區間回測，尚未納入滾動樣本外（walk-forward）驗證。"
+    )
+
+# 固定頁尾風險揭露
 st.divider()
 st.caption(
-    "風險揭露與研究限制：本系統僅供課程研究與策略邏輯展示，不構成投資建議或未來報酬保證。"
-    "歷史回測結果未涵蓋個別投資人稅負、股息再投資細則差異與真實帳戶資金滑價；"
-    "目前採全區間回測與參數敏感度檢視，尚未納入滾動樣本外（walk-forward）驗證。"
-    "較適合風險承受度保守、重視回撤控管或接近退休提領階段的投資人作為配置參考。"
+    "風險揭露：過去績效不代表未來表現；回測未計入稅務與匯率因素；"
+    "本頁僅供課程研究與策略邏輯展示，非投資建議。"
 )
