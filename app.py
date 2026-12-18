@@ -57,7 +57,6 @@ def calc_metrics_raw(s: pd.Series) -> dict:
     mdd = (s / s.cummax() - 1.0).min()
     calmar = (cagr / abs(mdd)) if mdd < 0 else 0.0
 
-    # 修復時間（以交易日換算近似月數，若已回到前高則為 0.0）
     running_max = s.cummax()
     peak_idx = running_max.idxmax()
     post_peak = s.loc[peak_idx:]
@@ -129,13 +128,6 @@ c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}", help="回測期間�
 c2.metric("夏普比率", f"{raw_robo['sharpe']:.2f}", help="每承擔 1 單位總波動所換得的超額報酬，越高越穩")
 c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌到谷底的最大跌幅，越接近 0% 代表跌幅越淺")
 c4.metric("總交易筆數", f"{len(trades_df)} 筆", help="回測期間實際執行的買賣成交紀錄總數")
-
-# 首頁結論摘要（回答適合誰、不適合誰、一句話定位）
-st.info(
-    "**一句話定位：** 以較低年化報酬換取約一半等級的最大回撤控管。\n\n"
-    "- **適合誰：** 重視回撤控制、希望在震盪市降低砍倉壓力的投資人。\n"
-    "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上回撤的投資人。"
-)
 
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "回測績效與曲線",
