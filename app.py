@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
-CANDIDATE_DIRS = [BASE_DIR / "outputs", BASE_DIR]
+CANDIDATE_DIRS = [BASE_DIR, BASE_DIR / "outputs"]
 
 
 def resolve_data_dir() -> Path:
@@ -17,9 +17,18 @@ def resolve_data_dir() -> Path:
     return BASE_DIR
 
 
+def find_file(filename: str) -> Path | None:
+    """同時搜尋 repo 根目錄與 outputs/，避免檔案位置不一致導致漏讀。"""
+    for d in CANDIDATE_DIRS:
+        p = d / filename
+        if p.exists():
+            return p
+    return None
+
+
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v1.9"
+APP_VERSION = "v2.0"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -32,16 +41,25 @@ st.caption(
 )
 
 
-@st.cache_data
-def load_artifacts(data_dir_str: str):
-    data_dir = Path(data_dir_str)
-    with open(data_dir / "run_config.json", "r", encoding="utf-8") as f:
+@st.cache_data(ttl=60)
+def load_artifacts():
+    cfg_path = find_file("run_config.json")
+    nav_path = find_file("nav_comparison.csv")
+    trades_path = find_file("trades.csv")
+    fixed_trades_path = find_file("fixed_60_40_trades.csv")
+    stress_path = find_file("stress_periods.csv")
+    sens_path = find_file("sensitivity_grid.csv")
+
+    if not all([cfg_path, nav_path, trades_path, fixed_trades_path, stress_path, sens_path]):
+        raise FileNotFoundError("缺少核心必要檔案（run_config.json / nav_comparison.csv / trades.csv 等）。")
+
+    with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
-    nav_df = pd.read_csv(data_dir / "nav_comparison.csv", index_col=0, parse_dates=True)
-    trades_df = pd.read_csv(data_dir / "trades.csv")
-    fixed_trades_df = pd.read_csv(data_dir / "fixed_60_40_trades.csv")
-    stress_df = pd.read_csv(data_dir / "stress_periods.csv")
-    sens_df = pd.read_csv(data_dir / "sensitivity_grid.csv")
+    nav_df = pd.read_csv(nav_path, index_col=0, parse_dates=True)
+    trades_df = pd.read_csv(trades_path)
+    fixed_trades_df = pd.read_csv(fixed_trades_path)
+    stress_df = pd.read_csv(stress_path)
+    sens_df = pd.read_csv(sens_path)
 
     optional_names = [
         "ablation_summary.csv",
@@ -51,28 +69,29 @@ def load_artifacts(data_dir_str: str):
         "walk_forward_nav.csv",
         "asset_returns.csv",
     ]
-    status = {name: (data_dir / name).exists() for name in optional_names}
+    paths = {name: find_file(name) for name in optional_names}
+    status = {name: (p is not None) for name, p in paths.items()}
 
-    ablation_df = pd.read_csv(data_dir / "ablation_summary.csv") if status["ablation_summary.csv"] else None
-    oos_df = pd.read_csv(data_dir / "oos_split.csv") if status["oos_split.csv"] else None
+    ablation_df = pd.read_csv(paths["ablation_summary.csv"]) if paths["ablation_summary.csv"] else None
+    oos_df = pd.read_csv(paths["oos_split.csv"]) if paths["oos_split.csv"] else None
     weights_df = (
-        pd.read_csv(data_dir / "weights_history.csv", index_col=0, parse_dates=True)
-        if status["weights_history.csv"]
+        pd.read_csv(paths["weights_history.csv"], index_col=0, parse_dates=True)
+        if paths["weights_history.csv"]
         else None
     )
     wf_summary_df = (
-        pd.read_csv(data_dir / "walk_forward_summary.csv")
-        if status["walk_forward_summary.csv"]
+        pd.read_csv(paths["walk_forward_summary.csv"])
+        if paths["walk_forward_summary.csv"]
         else None
     )
     wf_nav_df = (
-        pd.read_csv(data_dir / "walk_forward_nav.csv", index_col=0, parse_dates=True)
-        if status["walk_forward_nav.csv"]
+        pd.read_csv(paths["walk_forward_nav.csv"], index_col=0, parse_dates=True)
+        if paths["walk_forward_nav.csv"]
         else None
     )
     asset_ret_df = (
-        pd.read_csv(data_dir / "asset_returns.csv", index_col=0, parse_dates=True)
-        if status["asset_returns.csv"]
+        pd.read_csv(paths["asset_returns.csv"], index_col=0, parse_dates=True)
+        if paths["asset_returns.csv"]
         else None
     )
     return (
@@ -85,7 +104,7 @@ try:
     (
         cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df,
         ablation_df, oos_df, weights_df, wf_summary_df, wf_nav_df, asset_ret_df, file_status,
-    ) = load_artifacts(str(DATA_DIR))
+    ) = load_artifacts()
 except Exception as e:
     st.error(f"讀取檔案失敗，請確認必要資料檔已上傳至 GitHub 根目錄或 outputs/。錯誤訊息：{e}")
     st.stop()
@@ -209,9 +228,12 @@ with st.sidebar:
     st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
     if st.session_state["risk_profile"]:
         st.success(f"目前風險分型：{st.session_state['risk_profile']}")
-    with st.expander("選配資料檔載入狀態"):
+    with st.expander("選配資料檔載入狀態", expanded=False):
         for fname, ok in file_status.items():
             st.write(f"{'已載入' if ok else '未上傳'}：`{fname}`")
+    if st.button("清除快取並重新載入資料", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
     st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
 raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
@@ -416,8 +438,8 @@ with tab_perf:
     st.dataframe(pd.DataFrame(vm_rows), use_container_width=True, hide_index=True)
     st.caption(f"解讀：{vm_verdict}")
 
-    chart_file = DATA_DIR / "performance_overview.png"
-    if chart_file.exists():
+    chart_file = find_file("performance_overview.png")
+    if chart_file is not None:
         st.subheader("靜態回測與回撤雙面板圖")
         st.image(str(chart_file), use_container_width=True)
 
