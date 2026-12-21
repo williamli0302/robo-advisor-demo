@@ -7,9 +7,22 @@ import pandas as pd
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
-OUT_DIR = BASE_DIR / "outputs" if (BASE_DIR / "outputs" / "run_config.json").exists() else BASE_DIR
+CANDIDATE_DIRS = [
+    BASE_DIR / "outputs",
+    BASE_DIR,
+]
 
-APP_VERSION = "v1.2"
+
+def resolve_data_dir() -> Path:
+    for d in CANDIDATE_DIRS:
+        if (d / "run_config.json").exists() and (d / "nav_comparison.csv").exists():
+            return d
+    return BASE_DIR
+
+
+DATA_DIR = resolve_data_dir()
+
+APP_VERSION = "v1.3"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -25,27 +38,45 @@ st.caption(
 )
 
 
+def load_optional_csv(filename: str, index_col: int | None = None, parse_dates: bool = False) -> pd.DataFrame | None:
+    path = DATA_DIR / filename
+    if not path.exists():
+        return None
+    return pd.read_csv(path, index_col=index_col, parse_dates=parse_dates)
+
+
 @st.cache_data
-def load_artifacts():
-    with open(OUT_DIR / "run_config.json", "r", encoding="utf-8") as f:
+def load_artifacts(data_dir_str: str):
+    data_dir = Path(data_dir_str)
+    with open(data_dir / "run_config.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
-    nav_df = pd.read_csv(OUT_DIR / "nav_comparison.csv", index_col=0, parse_dates=True)
-    trades_df = pd.read_csv(OUT_DIR / "trades.csv")
-    fixed_trades_df = pd.read_csv(OUT_DIR / "fixed_60_40_trades.csv")
-    stress_df = pd.read_csv(OUT_DIR / "stress_periods.csv")
-    sens_df = pd.read_csv(OUT_DIR / "sensitivity_grid.csv")
-    return cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df
+    nav_df = pd.read_csv(data_dir / "nav_comparison.csv", index_col=0, parse_dates=True)
+    trades_df = pd.read_csv(data_dir / "trades.csv")
+    fixed_trades_df = pd.read_csv(data_dir / "fixed_60_40_trades.csv")
+    stress_df = pd.read_csv(data_dir / "stress_periods.csv")
+    sens_df = pd.read_csv(data_dir / "sensitivity_grid.csv")
+
+    ablation_path = data_dir / "ablation_summary.csv"
+    oos_path = data_dir / "oos_split.csv"
+    weights_path = data_dir / "weights_history.csv"
+
+    ablation_df = pd.read_csv(ablation_path) if ablation_path.exists() else None
+    oos_df = pd.read_csv(oos_path) if oos_path.exists() else None
+    weights_df = pd.read_csv(weights_path, index_col=0, parse_dates=True) if weights_path.exists() else None
+    return cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df, ablation_df, oos_df, weights_df
 
 
 try:
-    cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df = load_artifacts()
+    cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df, ablation_df, oos_df, weights_df = load_artifacts(
+        str(DATA_DIR)
+    )
 except Exception as e:
-    st.error(f"讀取檔案失敗，請確認所有資料檔已上傳至 GitHub。錯誤訊息：{e}")
+    st.error(f"讀取檔案失敗，請確認必要資料檔已上傳至 GitHub 根目錄或 outputs/。錯誤訊息：{e}")
     st.stop()
 
 
 def sanitize_config(obj):
-    """遞迴移除所有本機路徑、快取路徑與 seed 欄位。"""
+    """遞迴移除本機路徑、快取路徑與隨機種子欄位。"""
     hidden_key_words = ("path", "dir", "cache", "seed", "file", "output")
     if isinstance(obj, dict):
         cleaned = {}
@@ -108,7 +139,6 @@ def format_metrics(m: dict) -> dict:
 
 
 def vol_match_series(target_s: pd.Series, bench_s: pd.Series) -> pd.Series:
-    """將基準策略報酬縮放到與目標策略相同的年化波動度（剩餘部位視為無波動現金）。"""
     dr_t = target_s.pct_change().dropna()
     dr_b = bench_s.pct_change().dropna()
     scale = (dr_t.std() / dr_b.std()) if dr_b.std() > 0 else 1.0
@@ -124,14 +154,14 @@ clean_cfg = sanitize_config(cfg)
 with st.sidebar:
     st.header("策略設定與可重現性")
     st.caption(f"版本：{APP_VERSION} ｜ 資料截至：{DATA_CUTOFF}")
-    st.write(f"**標的池：** {', '.join(clean_cfg['tickers'])}")
-    st.write(f"**回測起日：** `{clean_cfg['backtest_start']}`")
-    st.write(f"**初始本金：** `${clean_cfg['initial_capital']:,.0f}`")
-    st.write(f"**波動度窗期：** `{clean_cfg['vol_window']}` 日")
-    st.write(f"**均線濾網：** `{clean_cfg['ma_window']}` 日（跌破減半轉 SHV）")
-    st.write(f"**SHV 上限：** `{clean_cfg['max_shv_weight']:.0%}`")
-    st.write(f"**再平衡門檻：** `±{clean_cfg['drift_threshold']:.0%}`")
-    st.write(f"**手續費 / 滑價：** 各 `{clean_cfg['fee_rate']:.2%}`")
+    st.write(f"**標的池：** {', '.join(clean_cfg.get('tickers', []))}")
+    st.write(f"**回測起日：** `{clean_cfg.get('backtest_start', '')}`")
+    st.write(f"**初始本金：** `${float(clean_cfg.get('initial_capital', 100000)):,.0f}`")
+    st.write(f"**波動度窗期：** `{clean_cfg.get('vol_window', 60)}` 日")
+    st.write(f"**均線濾網：** `{clean_cfg.get('ma_window', 120)}` 日（跌破減半轉 SHV）")
+    st.write(f"**SHV 上限：** `{float(clean_cfg.get('max_shv_weight', 0.30)):.0%}`")
+    st.write(f"**再平衡門檻：** `±{float(clean_cfg.get('drift_threshold', 0.05)):.0%}`")
+    st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
     st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
 # 頂部關鍵指標卡
@@ -188,25 +218,37 @@ with tab1:
     else:
         st.warning("請至少勾選一項策略。")
 
+    # 五檔資產權重堆疊面積圖
+    if weights_df is not None and not weights_df.empty:
+        st.divider()
+        st.subheader("五檔資產權重變化（堆疊面積圖）")
+        w_plot = weights_df.loc[str(date_range[0]):str(date_range[1])].resample("ME").last().fillna(0.0) * 100.0
+        st.area_chart(w_plot, height=300)
+        st.caption("各資產月底權重占比（%），可觀察震盪期間資金轉向 SHV 避險的變化。")
+
     st.divider()
     st.subheader("樣本內 vs 樣本外期間切分驗證（2017–2021 vs 2022–2026）")
-    in_sample = nav_df.loc[:"2021-12-31"]
-    out_sample = nav_df.loc["2022-01-01":]
-    split_rows = []
-    for period_name, df_part in [("前半段 2017–2021（樣本內）", in_sample), ("後半段 2022–2026（樣本外）", out_sample)]:
-        if len(df_part) < 20:
-            continue
-        for s_col in all_strats:
-            m = calc_metrics_raw(df_part[s_col])
-            split_rows.append({
-                "期間": period_name,
-                "策略": s_col,
-                "年化報酬 (CAGR)": f"{m['cagr']:.2%}",
-                "年化波動度": f"{m['vol']:.2%}",
-                "夏普比率": f"{m['sharpe']:.2f}",
-                "最大回撤 (MDD)": f"{m['mdd']:.2%}",
-            })
-    st.dataframe(pd.DataFrame(split_rows), use_container_width=True, hide_index=True)
+    if oos_df is not None and not oos_df.empty:
+        st.dataframe(oos_df, use_container_width=True, hide_index=True)
+    else:
+        split_rows = []
+        for period_name, df_part in [
+            ("2017–2021 (樣本內)", nav_df.loc[:"2021-12-31"]),
+            ("2022–2026 (樣本外)", nav_df.loc["2022-01-01":]),
+        ]:
+            if len(df_part) < 20:
+                continue
+            for s_col in all_strats:
+                m = calc_metrics_raw(df_part[s_col])
+                split_rows.append({
+                    "Period": period_name,
+                    "Strategy": s_col,
+                    "CAGR": f"{m['cagr']:.2%}",
+                    "Vol": f"{m['vol']:.2%}",
+                    "Sharpe": f"{m['sharpe']:.2f}",
+                    "MDD": f"{m['mdd']:.2%}",
+                })
+        st.dataframe(pd.DataFrame(split_rows), use_container_width=True, hide_index=True)
 
     st.divider()
     st.subheader("同波動度基準比較（將基準縮放至與 Robo 相同年化波動度）")
@@ -229,7 +271,7 @@ with tab1:
     st.dataframe(pd.DataFrame(vm_rows), use_container_width=True, hide_index=True)
 
     st.subheader("靜態回測與回撤雙面板圖")
-    chart_file = OUT_DIR / "performance_overview.png"
+    chart_file = DATA_DIR / "performance_overview.png"
     if chart_file.exists():
         st.image(str(chart_file), use_container_width=True)
 
@@ -248,7 +290,7 @@ with tab2:
     drift_opts = sens_df["Drift_Threshold"].unique().tolist()
 
     default_ma = clean_cfg.get("ma_window", 120)
-    default_drift = f"{int(round(clean_cfg.get('drift_threshold', 0.05) * 100))}%"
+    default_drift = f"{int(round(float(clean_cfg.get('drift_threshold', 0.05)) * 100))}%"
 
     sel_ma = col_s1.radio("均線天數 (MA_Window)", ma_opts, index=ma_opts.index(default_ma) if default_ma in ma_opts else 0, horizontal=True)
     sel_drift = col_s2.radio("再平衡偏離門檻 (Drift_Threshold)", drift_opts, index=drift_opts.index(default_drift) if default_drift in drift_opts else 0, horizontal=True)
@@ -262,6 +304,11 @@ with tab2:
         m3.metric("最大回撤 (Max_DD)", r["Max_DD"])
 
     st.dataframe(sens_df, use_container_width=True, hide_index=True)
+
+    if ablation_df is not None and not ablation_df.empty:
+        st.divider()
+        st.subheader("策略拆解分析（Ablation Study）")
+        st.dataframe(ablation_df, use_container_width=True, hide_index=True)
 
 # ==================== Tab 3 ====================
 with tab3:
@@ -323,7 +370,7 @@ with tab5:
     }
 
     if "sim_exp_cagr" not in st.session_state:
-        st.session_state["sim_exp_cagr"] = robo_cagr_pct
+        st.session_state["sim_exp_cagr"] = float(robo_cagr_pct)
     if "sim_preset" not in st.session_state:
         st.session_state["sim_preset"] = preset_labels[0]
 
@@ -334,13 +381,8 @@ with tab5:
 
     col_ctrl, col_chart = st.columns([1, 2])
     with col_ctrl:
-        st.radio(
-            "一鍵套用策略報酬假設",
-            preset_labels,
-            key="sim_preset",
-            on_change=sync_rate_from_preset,
-        )
-        init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(clean_cfg["initial_capital"]), 10000)
+        st.radio("一鍵套用策略報酬假設", preset_labels, key="sim_preset", on_change=sync_rate_from_preset)
+        init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(float(clean_cfg.get("initial_capital", 100000))), 10000)
         monthly_add = st.slider("每月投入金額 ($)", 0, 50000, 3000, 1000)
         exp_cagr = st.slider("策略假設年化報酬率 (%)", 0.0, 20.0, step=0.01, key="sim_exp_cagr")
         bench_cagr = st.slider("基準假設年化報酬率 (%)", 0.0, 20.0, float(f6040_cagr_pct), 0.01)
@@ -360,7 +402,6 @@ with tab5:
             strat_vals.append(round(s_val, 2))
             bench_vals.append(round(b_val, 2))
 
-    # 蒙地卡羅區間（以策略歷史年化波動度進行 500 次模擬）
     rng = np.random.default_rng(42)
     n_sims = 500
     n_months = horizon_yrs * 12
