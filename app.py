@@ -19,7 +19,7 @@ def resolve_data_dir() -> Path:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v1.7"
+APP_VERSION = "v1.8"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -43,41 +43,48 @@ def load_artifacts(data_dir_str: str):
     stress_df = pd.read_csv(data_dir / "stress_periods.csv")
     sens_df = pd.read_csv(data_dir / "sensitivity_grid.csv")
 
-    ablation_df = (
-        pd.read_csv(data_dir / "ablation_summary.csv")
-        if (data_dir / "ablation_summary.csv").exists()
-        else None
-    )
-    oos_df = (
-        pd.read_csv(data_dir / "oos_split.csv")
-        if (data_dir / "oos_split.csv").exists()
-        else None
-    )
+    optional_names = [
+        "ablation_summary.csv",
+        "oos_split.csv",
+        "weights_history.csv",
+        "walk_forward_summary.csv",
+        "walk_forward_nav.csv",
+        "asset_returns.csv",
+    ]
+    status = {name: (data_dir / name).exists() for name in optional_names}
+
+    ablation_df = pd.read_csv(data_dir / "ablation_summary.csv") if status["ablation_summary.csv"] else None
+    oos_df = pd.read_csv(data_dir / "oos_split.csv") if status["oos_split.csv"] else None
     weights_df = (
         pd.read_csv(data_dir / "weights_history.csv", index_col=0, parse_dates=True)
-        if (data_dir / "weights_history.csv").exists()
+        if status["weights_history.csv"]
         else None
     )
     wf_summary_df = (
         pd.read_csv(data_dir / "walk_forward_summary.csv")
-        if (data_dir / "walk_forward_summary.csv").exists()
+        if status["walk_forward_summary.csv"]
         else None
     )
     wf_nav_df = (
         pd.read_csv(data_dir / "walk_forward_nav.csv", index_col=0, parse_dates=True)
-        if (data_dir / "walk_forward_nav.csv").exists()
+        if status["walk_forward_nav.csv"]
+        else None
+    )
+    asset_ret_df = (
+        pd.read_csv(data_dir / "asset_returns.csv", index_col=0, parse_dates=True)
+        if status["asset_returns.csv"]
         else None
     )
     return (
         cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df,
-        ablation_df, oos_df, weights_df, wf_summary_df, wf_nav_df,
+        ablation_df, oos_df, weights_df, wf_summary_df, wf_nav_df, asset_ret_df, status,
     )
 
 
 try:
     (
         cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df,
-        ablation_df, oos_df, weights_df, wf_summary_df, wf_nav_df,
+        ablation_df, oos_df, weights_df, wf_summary_df, wf_nav_df, asset_ret_df, file_status,
     ) = load_artifacts(str(DATA_DIR))
 except Exception as e:
     st.error(f"讀取檔案失敗，請確認必要資料檔已上傳至 GitHub 根目錄或 outputs/。錯誤訊息：{e}")
@@ -179,7 +186,6 @@ def vol_match_series(target_s: pd.Series, bench_s: pd.Series) -> pd.Series:
 
 
 def effective_monthly_rate(cagr_pct: float) -> float:
-    """將年化複利報酬率換算為等效月複利率：(1 + r)^(1/12) - 1。"""
     return (1.0 + cagr_pct / 100.0) ** (1.0 / 12.0) - 1.0
 
 
@@ -203,6 +209,9 @@ with st.sidebar:
     st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
     if st.session_state["risk_profile"]:
         st.success(f"目前風險分型：{st.session_state['risk_profile']}")
+    with st.expander("選配資料檔載入狀態"):
+        for fname, ok in file_status.items():
+            st.write(f"{'已載入' if ok else '未上傳'}：`{fname}`")
     st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
 raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
@@ -261,7 +270,6 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9 = st.tabs([
     "自訂投資組合",
 ])
 
-# ==================== Tab 1 ====================
 with tab1:
     st.subheader("互動式淨值 / 回撤曲線")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 2])
@@ -356,7 +364,6 @@ with tab1:
         st.subheader("靜態回測與回撤雙面板圖")
         st.image(str(chart_file), use_container_width=True)
 
-# ==================== Tab 2 ====================
 with tab2:
     st.subheader("極端市場壓力區間拆解")
     periods = stress_df["Period"].unique().tolist()
@@ -395,7 +402,6 @@ with tab2:
             "顯示現行規則在防集中度、避免單一訊號失靈與降低實務換手摩擦之間採取了保守取捨。"
         )
 
-# ==================== Tab 3 ====================
 with tab3:
     st.subheader("交易紀錄查詢與稽核（Trades Audit）")
     src = st.radio("選擇策略交易明細", [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"], horizontal=True)
@@ -426,7 +432,6 @@ with tab3:
         mime="text/csv",
     )
 
-# ==================== Tab 4 ====================
 with tab4:
     st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
     view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
@@ -436,7 +441,6 @@ with tab4:
         cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
         st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
 
-# ==================== Tab 5 ====================
 with tab5:
     st.subheader("互動式假設參數與蒙地卡羅區間模擬器")
     st.caption("採用等效月複利 (1+r)^(1/12)-1 換算；可切換扣除假設 2% 通膨之實質購買力。")
@@ -504,7 +508,6 @@ with tab5:
             strat_vals.append(round(s_val, 2))
             bench_vals.append(round(b_val, 2))
 
-    # 蒙地卡羅：以對數報酬／等效月波動度抽樣，避免把 CAGR 直接當算術平均
     rng = np.random.default_rng(42)
     n_sims, n_months = 500, horizon_yrs * 12
     mu_m = np.log1p(max(eff_strat_cagr, -99.0) / 100.0) / 12.0
@@ -552,7 +555,6 @@ with tab5:
             f"*以上為根據歷史數據與假設參數產生的規則式分析，不代表未來績效保證。*"
         )
 
-# ==================== Tab 6 ====================
 with tab6:
     st.subheader("方法論與假設揭露")
     wf_note = (
@@ -569,7 +571,6 @@ with tab6:
         f"- **驗證範圍：** {wf_note}"
     )
 
-# ==================== Tab 7: 投資人風險評估 ====================
 with tab7:
     st.subheader("投資人風險屬性問卷")
     q1 = st.radio("1. 你的預計投資期限？", ["1 年以內", "1～3 年", "3～5 年", "5 年以上"], index=2)
@@ -604,7 +605,6 @@ with tab7:
         else:
             st.write("能承受較大波動、追求長期成長，可提高全球股票比重並搭配動態濾網。")
 
-# ==================== Tab 8: 個人化投資建議 ====================
 with tab8:
     st.subheader("個人化投資建議")
     profile = st.session_state["risk_profile"] or "穩健型"
@@ -623,10 +623,8 @@ with tab8:
     )
     st.bar_chart(pd.Series(rec_w, name="建議權重 (%)"))
 
-# ==================== Tab 9: 自訂投資組合 ====================
 with tab9:
-    st.subheader("自訂投資組合（權重試算與近似指標比較）")
-    st.caption("注意：目前為基於歷史資產日報酬加權之近似試算，未完整重跑逐日交易摩擦與再平衡引擎。")
+    st.subheader("自訂投資組合（權重試算與歷史指標比較）")
 
     col_w1, col_w2, col_w3, col_w4, col_w5 = st.columns(5)
     w_spy = col_w1.slider("SPY 股票 (%)", 0, 100, 40, 5)
@@ -640,17 +638,35 @@ with tab9:
         st.error(f"配置總計為 {total_w}%，請調整至 100% 後再進行比較。")
     else:
         st.success("配置總計 100%，比例正確。")
-        # 以基準報酬與波動度做線性加權近似（若已上傳 assets_returns.csv 可改為精準歷史加權）
-        approx_cagr = (w_spy / 100.0) * raw_spy["cagr"] + (w_ief / 100.0) * 0.025 + (w_shv / 100.0) * 0.02 + (w_vxus / 100.0) * (raw_spy["cagr"] * 0.8) + (w_gld / 100.0) * (raw_spy["cagr"] * 0.7)
-        approx_vol = np.sqrt((w_spy / 100.0) ** 2 * raw_spy["vol"] ** 2 + (w_ief / 100.0) ** 2 * 0.07 ** 2 + (w_shv / 100.0) ** 2 * 0.01 ** 2)
-        approx_sharpe = approx_cagr / approx_vol if approx_vol > 0 else 0.0
-        approx_mdd = -(approx_vol * 2.2)
+        w_vec = np.array([w_spy, w_vxus, w_ief, w_gld, w_shv], dtype=float) / 100.0
+        cols_5 = ["SPY", "VXUS", "IEF", "GLD", "SHV"]
+
+        if asset_ret_df is not None and all(c in asset_ret_df.columns for c in cols_5):
+            st.caption("已採用 `asset_returns.csv` 真實歷史日報酬與共變數計算。")
+            port_dr = asset_ret_df[cols_5].dropna() @ w_vec
+            port_nav = (1.0 + port_dr).cumprod() * 100000.0
+            m_custom = calc_metrics_raw(port_nav)
+            approx_cagr, approx_vol, approx_sharpe, approx_mdd = (
+                m_custom["cagr"], m_custom["vol"], m_custom["sharpe"], m_custom["mdd"]
+            )
+        else:
+            st.caption("未偵測到 `asset_returns.csv`，目前以基準報酬與波動度作簡化近似試算。")
+            approx_cagr = (
+                w_vec[0] * raw_spy["cagr"]
+                + w_vec[1] * (raw_spy["cagr"] * 0.8)
+                + w_vec[2] * 0.025
+                + w_vec[3] * (raw_spy["cagr"] * 0.7)
+                + w_vec[4] * 0.02
+            )
+            approx_vol = float(np.sqrt((w_vec[0] * raw_spy["vol"]) ** 2 + (w_vec[2] * 0.07) ** 2 + (w_vec[4] * 0.01) ** 2))
+            approx_sharpe = approx_cagr / approx_vol if approx_vol > 0 else 0.0
+            approx_mdd = -(approx_vol * 2.2)
 
         m_a, m_b, m_c, m_d = st.columns(4)
-        m_a.metric("近似年化報酬", f"{approx_cagr:.2%}")
-        m_b.metric("近似年化波動度", f"{approx_vol:.2%}")
-        m_c.metric("近似夏普比率", f"{approx_sharpe:.2f}")
-        m_d.metric("近似最大回撤", f"{approx_mdd:.2%}")
+        m_a.metric("年化報酬 (CAGR)", f"{approx_cagr:.2%}")
+        m_b.metric("年化波動度", f"{approx_vol:.2%}")
+        m_c.metric("夏普比率", f"{approx_sharpe:.2f}")
+        m_d.metric("最大回撤 (MDD)", f"{approx_mdd:.2%}")
 
 st.divider()
 st.caption(
