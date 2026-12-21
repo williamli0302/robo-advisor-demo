@@ -19,7 +19,7 @@ def resolve_data_dir() -> Path:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v1.5"
+APP_VERSION = "v1.6"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -106,7 +106,6 @@ def sanitize_config(obj):
 
 
 def calc_recovery_months(s: pd.Series) -> tuple[float | None, str]:
-    """計算最大回撤從谷底回到前高的月數（近似 21 交易日/月）。"""
     running_max = s.cummax()
     dd = s / running_max - 1.0
     trough_date = dd.idxmin()
@@ -170,6 +169,7 @@ def format_metrics(m: dict) -> dict:
 
 
 def vol_match_series(target_s: pd.Series, bench_s: pd.Series) -> pd.Series:
+    """固定演算法：將基準每日報酬等比縮放至與 Robo 相同年化波動度。"""
     dr_t = target_s.pct_change().dropna()
     dr_b = bench_s.pct_change().dropna()
     scale = (dr_t.std() / dr_b.std()) if dr_b.std() > 0 else 1.0
@@ -194,9 +194,15 @@ with st.sidebar:
     st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
     st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
+# 預先計算原始與同波動度基準指標，確保全頁文字與表格 100% 同步
 raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
 raw_6040 = calc_metrics_raw(nav_df["Fixed_60_40"])
 raw_spy = calc_metrics_raw(nav_df["SPY_Buy_Hold"])
+
+vm_6040_s = vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["Fixed_60_40"])
+vm_spy_s = vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["SPY_Buy_Hold"])
+vm_6040 = calc_metrics_raw(vm_6040_s)
+vm_spy = calc_metrics_raw(vm_spy_s)
 
 c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}", help="回測期間結束時的帳戶總淨值")
@@ -205,12 +211,29 @@ c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌�
 c4.metric("MDD 修復時間", raw_robo["recovery_text"], help="最大回撤谷底回到前高所需的時間")
 c5.metric("總交易筆數", f"{len(trades_df)} 筆", help="回測期間實際執行的買賣成交紀錄總數")
 
-# 簡潔結論段落（無藍底框，直接說明定位與取捨）
+# 動態產生同波動度比較文字（杜絕文字與表格矛盾）
+if raw_robo["cagr"] >= vm_6040["cagr"] and raw_robo["cagr"] >= vm_spy["cagr"]:
+    vm_verdict = (
+        f"在同波動度縮放基準下（對齊 Robo 年化波動度 {raw_robo['vol']:.2%}），"
+        f"Robo（CAGR {raw_robo['cagr']:.2%}、夏普 {raw_robo['sharpe']:.2f}）"
+        f"高於縮放後的 60/40（{vm_6040['cagr']:.2%} / {vm_6040['sharpe']:.2f}）"
+        f"與 SPY（{vm_spy['cagr']:.2%} / {vm_spy['sharpe']:.2f}）。"
+    )
+else:
+    vm_verdict = (
+        f"在同波動度縮放基準下（對齊 Robo 年化波動度 {raw_robo['vol']:.2%}），"
+        f"Robo（CAGR {raw_robo['cagr']:.2%}、夏普 {raw_robo['sharpe']:.2f}）"
+        f"低於縮放後的 60/40（{vm_6040['cagr']:.2%} / {vm_6040['sharpe']:.2f}）"
+        f"與 SPY（{vm_spy['cagr']:.2%} / {vm_spy['sharpe']:.2f}）。"
+    )
+
+# 首頁結論段落（補齊適合誰 / 不適合誰）
 st.markdown(
-    "**研究結論與定位：** 本策略在目前樣本區間內**並未在同波動度縮放後擊敗 60/40 或 SPY**，"
-    "拆解表也顯示部分簡化變體（如無再平衡門檻或單一均線濾網）在特定指標上更高。"
-    "保留完整規則（IVP、120 日均線、SHV 30% 上限、±5% 門檻）的理由在於**控管單一零件失效、避免過度集中與降低頻繁換手摩擦**，"
-    "較適合重視規則紀律與風險邊界的研究對照，而非追求單一歷史區間報酬最大化。"
+    f"**研究結論：** {vm_verdict}"
+    "策略拆解同時顯示，移除再平衡門檻或單留均線濾網在部分歷史指標上略高於完整策略；"
+    "完整策略保留 SHV 30% 上限與 ±5% 門檻，主要是為了控管集中度、避免頻繁換手摩擦並維持規則紀律。\n\n"
+    "- **適合誰：** 重視回撤控管、能接受報酬低於大盤、希望降低震盪期間情緒干擾的投資人。\n"
+    "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上最大回撤的投資人。"
 )
 
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
@@ -294,16 +317,13 @@ with tab1:
             st.line_chart(joined_wf, height=300)
 
     st.divider()
-    st.subheader("同波動度基準比較（將基準縮放至與 Robo 相同年化波動度）")
-    vm_6040 = vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["Fixed_60_40"])
-    vm_spy = vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["SPY_Buy_Hold"])
+    st.subheader("同波動度基準比較（將基準每日報酬等比縮放至與 Robo 相同年化波動度）")
     vm_rows = []
-    for name, s_obj in [
-        ("Robo_IVP_Trend（原策略）", nav_df["Robo_IVP_Trend"]),
+    for name, m in [
+        ("Robo_IVP_Trend（原策略）", raw_robo),
         ("Fixed_60_40（同波動度縮放）", vm_6040),
         ("SPY_Buy_Hold（同波動度縮放）", vm_spy),
     ]:
-        m = calc_metrics_raw(s_obj)
         vm_rows.append({
             "策略名稱": name,
             "年化報酬 (CAGR)": f"{m['cagr']:.2%}",
@@ -312,7 +332,7 @@ with tab1:
             "最大回撤 (MDD)": f"{m['mdd']:.2%}",
         })
     st.dataframe(pd.DataFrame(vm_rows), use_container_width=True, hide_index=True)
-    st.caption("解讀提示：在波動度縮放假設下，基準配置仍展現較高報酬與夏普；本策略優勢不在超額風險調整報酬，而在結構化風控與上限約束。")
+    st.caption(f"解讀：{vm_verdict}")
 
     chart_file = DATA_DIR / "performance_overview.png"
     if chart_file.exists():
@@ -353,8 +373,8 @@ with tab2:
         st.subheader("策略拆解分析（Ablation Study）")
         st.dataframe(ablation_df, use_container_width=True, hide_index=True)
         st.caption(
-            "拆解判讀：部分簡化組合在歷史樣本內報酬或夏普高於完整策略，顯示現行規則並非『越疊越強』；"
-            "若要保留完整策略，需在報告中說明防集中度、防單一訊號失靈與實務換手成本的權衡。"
+            "拆解判讀：部分簡化組合在單一歷史樣本內表現高於完整策略，"
+            "顯示現行規則在防集中度、避免單一訊號失靈與降低實務換手摩擦之間採取了保守取捨。"
         )
 
 with tab3:
