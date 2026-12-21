@@ -19,7 +19,7 @@ def resolve_data_dir() -> Path:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v1.8"
+APP_VERSION = "v1.9"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -191,10 +191,10 @@ def effective_monthly_rate(cagr_pct: float) -> float:
 
 clean_cfg = sanitize_config(cfg)
 
-if "active_tab_hint" not in st.session_state:
-    st.session_state["active_tab_hint"] = "回測績效與曲線"
 if "risk_profile" not in st.session_state:
     st.session_state["risk_profile"] = None
+if "show_quiz_tip" not in st.session_state:
+    st.session_state["show_quiz_tip"] = False
 
 with st.sidebar:
     st.header("策略設定與可重現性")
@@ -256,21 +256,78 @@ with col_sum:
 with col_cta:
     st.info("完成 4 題風險評估，取得個人化配置建議。")
     if st.button("開始投資評估", use_container_width=True):
-        st.session_state["active_tab_hint"] = "投資人風險評估"
+        st.session_state["show_quiz_tip"] = True
+    if st.session_state["show_quiz_tip"]:
+        st.caption("請點選上方第一個分頁「投資人風險評估」開始作答。")
 
-tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9 = st.tabs([
-    "回測績效與曲線",
-    "壓力區間與敏感度",
-    "交易紀錄稽核",
-    "參數快照 (JSON)",
-    "互動參數模擬",
-    "方法與假設",
+tab_quiz, tab_rec, tab_perf, tab_stress, tab_sim, tab_custom, tab_trades, tab_cfg, tab_method = st.tabs([
     "投資人風險評估",
     "個人化投資建議",
+    "回測績效與曲線",
+    "壓力區間與敏感度",
+    "互動參數模擬",
     "自訂投資組合",
+    "交易紀錄稽核",
+    "參數快照 (JSON)",
+    "方法與假設",
 ])
 
-with tab1:
+# ==================== Tab 1: 投資人風險評估 ====================
+with tab_quiz:
+    st.subheader("投資人風險屬性問卷")
+    q1 = st.radio("1. 你的預計投資期限？", ["1 年以內", "1～3 年", "3～5 年", "5 年以上"], index=2)
+    q2 = st.radio("2. 如果投資組合下跌 20%，你會怎麼做？", ["立即賣出", "賣出部分資產", "繼續持有", "考慮增加投資"], index=2)
+    q3 = st.radio("3. 你的投資經驗？", ["完全沒有經驗", "有定期定額經驗", "有股票及 ETF 投資經驗", "熟悉資產配置與風險管理"], index=1)
+    q4 = st.radio("4. 你的主要投資目標？", ["保本及資產穩定", "穩定累積財富", "長期資本增值", "追求較高投資報酬"], index=1)
+
+    score_map = {
+        "1 年以內": 1, "1～3 年": 2, "3～5 年": 3, "5 年以上": 4,
+        "立即賣出": 1, "賣出部分資產": 2, "繼續持有": 3, "考慮增加投資": 4,
+        "完全沒有經驗": 1, "有定期定額經驗": 2, "有股票及 ETF 投資經驗": 3, "熟悉資產配置與風險管理": 4,
+        "保本及資產穩定": 1, "穩定累積財富": 2, "長期資本增值": 3, "追求較高投資報酬": 4,
+    }
+    total_score = score_map[q1] + score_map[q2] + score_map[q3] + score_map[q4]
+
+    if st.button("完成風險評估"):
+        if total_score <= 7:
+            profile = "保守型"
+        elif total_score <= 12:
+            profile = "穩健型"
+        else:
+            profile = "積極型"
+        st.session_state["risk_profile"] = profile
+
+    if st.session_state["risk_profile"]:
+        p = st.session_state["risk_profile"]
+        st.success(f"評估分數：{total_score} / 16 ｜ 你的風險屬性為：**{p}**")
+        if p == "保守型":
+            st.write("重視資產穩定、降低波動，建議以短債與公債為主，控制股票曝險。")
+        elif p == "穩健型":
+            st.write("追求報酬與風險平衡，適合搭配本專案跨資產動態風險配置。")
+        else:
+            st.write("能承受較大波動、追求長期成長，可提高全球股票比重並搭配動態濾網。")
+
+# ==================== Tab 2: 個人化投資建議 ====================
+with tab_rec:
+    st.subheader("個人化投資建議")
+    profile = st.session_state["risk_profile"] or "穩健型"
+    st.caption(f"目前套用分型：**{profile}**（可至「投資人風險評估」分頁重新測驗）")
+
+    rec_map = {
+        "保守型": {"SPY": 15, "VXUS": 10, "IEF": 35, "GLD": 15, "SHV": 25},
+        "穩健型": {"SPY": 35, "VXUS": 15, "IEF": 25, "GLD": 10, "SHV": 15},
+        "積極型": {"SPY": 50, "VXUS": 25, "IEF": 10, "GLD": 10, "SHV": 5},
+    }
+    rec_w = rec_map[profile]
+    st.dataframe(
+        pd.DataFrame([{"標的": k, "建議權重 (%)": v} for k, v in rec_w.items()]),
+        use_container_width=True,
+        hide_index=True,
+    )
+    st.bar_chart(pd.Series(rec_w, name="建議權重 (%)"))
+
+# ==================== Tab 3: 回測績效與曲線 ====================
+with tab_perf:
     st.subheader("互動式淨值 / 回撤曲線")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 2])
     all_strats = ["Robo_IVP_Trend", "Fixed_60_40", "SPY_Buy_Hold"]
@@ -364,7 +421,8 @@ with tab1:
         st.subheader("靜態回測與回撤雙面板圖")
         st.image(str(chart_file), use_container_width=True)
 
-with tab2:
+# ==================== Tab 4: 壓力區間與敏感度 ====================
+with tab_stress:
     st.subheader("極端市場壓力區間拆解")
     periods = stress_df["Period"].unique().tolist()
     sel_period = st.radio("選擇壓力區間", ["全部"] + periods, horizontal=True)
@@ -402,46 +460,8 @@ with tab2:
             "顯示現行規則在防集中度、避免單一訊號失靈與降低實務換手摩擦之間採取了保守取捨。"
         )
 
-with tab3:
-    st.subheader("交易紀錄查詢與稽核（Trades Audit）")
-    src = st.radio("選擇策略交易明細", [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"], horizontal=True)
-    t_df = trades_df.copy() if "Robo" in src else fixed_trades_df.copy()
-
-    col_a, col_b, col_c = st.columns(3)
-    tickers_avail = sorted(t_df["ticker"].unique().tolist())
-    sel_tickers = col_a.multiselect("篩選標的", tickers_avail, default=tickers_avail)
-    sel_side = col_b.multiselect("篩選買賣方向", ["BUY", "SELL"], default=["BUY", "SELL"])
-    years_avail = sorted(t_df["exec_date"].astype(str).str[:4].unique().tolist())
-    sel_years = col_c.multiselect("篩選年份", years_avail, default=years_avail)
-    reason_kw = st.text_input("搜尋交易原因關鍵字（選填）", "")
-
-    filtered = t_df[
-        t_df["ticker"].isin(sel_tickers)
-        & t_df["side"].isin(sel_side)
-        & t_df["exec_date"].astype(str).str[:4].isin(sel_years)
-    ]
-    if reason_kw.strip():
-        filtered = filtered[filtered["reason"].astype(str).str.contains(reason_kw.strip(), case=False, na=False)]
-
-    st.write(f"目前顯示：**{len(filtered)}** 筆交易 ｜ 區間手續費總計：**${filtered['fee_tax'].sum():,.2f}**")
-    st.dataframe(filtered, use_container_width=True, hide_index=True, height=400)
-    st.download_button(
-        "下載篩選後的交易紀錄 CSV",
-        filtered.to_csv(index=False).encode("utf-8-sig"),
-        file_name="filtered_trades.csv",
-        mime="text/csv",
-    )
-
-with tab4:
-    st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
-    view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
-    if view_mode == "JSON 結構":
-        st.json(clean_cfg)
-    else:
-        cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
-        st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
-
-with tab5:
+# ==================== Tab 5: 互動參數模擬 ====================
+with tab_sim:
     st.subheader("互動式假設參數與蒙地卡羅區間模擬器")
     st.caption("採用等效月複利 (1+r)^(1/12)-1 換算；可切換扣除假設 2% 通膨之實質購買力。")
 
@@ -555,75 +575,8 @@ with tab5:
             f"*以上為根據歷史數據與假設參數產生的規則式分析，不代表未來績效保證。*"
         )
 
-with tab6:
-    st.subheader("方法論與假設揭露")
-    wf_note = (
-        "已載入滾動 Walk-Forward 輸出表並於回測分頁呈現。"
-        if has_walk_forward
-        else "目前僅提供單一切分點（2017–2021 vs 2022–2026）對照，尚未納入滾動 Walk-Forward 驗證輸出。"
-    )
-    st.markdown(
-        f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
-        "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
-        "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
-        "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
-        "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
-        f"- **驗證範圍：** {wf_note}"
-    )
-
-with tab7:
-    st.subheader("投資人風險屬性問卷")
-    q1 = st.radio("1. 你的預計投資期限？", ["1 年以內", "1～3 年", "3～5 年", "5 年以上"], index=2)
-    q2 = st.radio("2. 如果投資組合下跌 20%，你會怎麼做？", ["立即賣出", "賣出部分資產", "繼續持有", "考慮增加投資"], index=2)
-    q3 = st.radio("3. 你的投資經驗？", ["完全沒有經驗", "有定期定額經驗", "有股票及 ETF 投資經驗", "熟悉資產配置與風險管理"], index=1)
-    q4 = st.radio("4. 你的主要投資目標？", ["保本及資產穩定", "穩定累積財富", "長期資本增值", "追求較高投資報酬"], index=1)
-
-    score_map = {
-        "1 年以內": 1, "1～3 年": 2, "3～5 年": 3, "5 年以上": 4,
-        "立即賣出": 1, "賣出部分資產": 2, "繼續持有": 3, "考慮增加投資": 4,
-        "完全沒有經驗": 1, "有定期定額經驗": 2, "有股票及 ETF 投資經驗": 3, "熟悉資產配置與風險管理": 4,
-        "保本及資產穩定": 1, "穩定累積財富": 2, "長期資本增值": 3, "追求較高投資報酬": 4,
-    }
-    total_score = score_map[q1] + score_map[q2] + score_map[q3] + score_map[q4]
-
-    if st.button("完成風險評估"):
-        if total_score <= 7:
-            profile = "保守型"
-        elif total_score <= 12:
-            profile = "穩健型"
-        else:
-            profile = "積極型"
-        st.session_state["risk_profile"] = profile
-
-    if st.session_state["risk_profile"]:
-        p = st.session_state["risk_profile"]
-        st.success(f"評估分數：{total_score} / 16 ｜ 你的風險屬性為：**{p}**")
-        if p == "保守型":
-            st.write("重視資產穩定、降低波動，建議以短債與公債為主，控制股票曝險。")
-        elif p == "穩健型":
-            st.write("追求報酬與風險平衡，適合搭配本專案跨資產動態風險配置。")
-        else:
-            st.write("能承受較大波動、追求長期成長，可提高全球股票比重並搭配動態濾網。")
-
-with tab8:
-    st.subheader("個人化投資建議")
-    profile = st.session_state["risk_profile"] or "穩健型"
-    st.caption(f"目前套用分型：**{profile}**（可至「投資人風險評估」分頁重新測驗）")
-
-    rec_map = {
-        "保守型": {"SPY": 15, "VXUS": 10, "IEF": 35, "GLD": 15, "SHV": 25},
-        "穩健型": {"SPY": 35, "VXUS": 15, "IEF": 25, "GLD": 10, "SHV": 15},
-        "積極型": {"SPY": 50, "VXUS": 25, "IEF": 10, "GLD": 10, "SHV": 5},
-    }
-    rec_w = rec_map[profile]
-    st.dataframe(
-        pd.DataFrame([{"標的": k, "建議權重 (%)": v} for k, v in rec_w.items()]),
-        use_container_width=True,
-        hide_index=True,
-    )
-    st.bar_chart(pd.Series(rec_w, name="建議權重 (%)"))
-
-with tab9:
+# ==================== Tab 6: 自訂投資組合 ====================
+with tab_custom:
     st.subheader("自訂投資組合（權重試算與歷史指標比較）")
 
     col_w1, col_w2, col_w3, col_w4, col_w5 = st.columns(5)
@@ -667,6 +620,64 @@ with tab9:
         m_b.metric("年化波動度", f"{approx_vol:.2%}")
         m_c.metric("夏普比率", f"{approx_sharpe:.2f}")
         m_d.metric("最大回撤 (MDD)", f"{approx_mdd:.2%}")
+
+# ==================== Tab 7: 交易紀錄稽核 ====================
+with tab_trades:
+    st.subheader("交易紀錄查詢與稽核（Trades Audit）")
+    src = st.radio("選擇策略交易明細", [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"], horizontal=True)
+    t_df = trades_df.copy() if "Robo" in src else fixed_trades_df.copy()
+
+    col_a, col_b, col_c = st.columns(3)
+    tickers_avail = sorted(t_df["ticker"].unique().tolist())
+    sel_tickers = col_a.multiselect("篩選標的", tickers_avail, default=tickers_avail)
+    sel_side = col_b.multiselect("篩選買賣方向", ["BUY", "SELL"], default=["BUY", "SELL"])
+    years_avail = sorted(t_df["exec_date"].astype(str).str[:4].unique().tolist())
+    sel_years = col_c.multiselect("篩選年份", years_avail, default=years_avail)
+    reason_kw = st.text_input("搜尋交易原因關鍵字（選填）", "")
+
+    filtered = t_df[
+        t_df["ticker"].isin(sel_tickers)
+        & t_df["side"].isin(sel_side)
+        & t_df["exec_date"].astype(str).str[:4].isin(sel_years)
+    ]
+    if reason_kw.strip():
+        filtered = filtered[filtered["reason"].astype(str).str.contains(reason_kw.strip(), case=False, na=False)]
+
+    st.write(f"目前顯示：**{len(filtered)}** 筆交易 ｜ 區間手續費總計：**${filtered['fee_tax'].sum():,.2f}**")
+    st.dataframe(filtered, use_container_width=True, hide_index=True, height=400)
+    st.download_button(
+        "下載篩選後的交易紀錄 CSV",
+        filtered.to_csv(index=False).encode("utf-8-sig"),
+        file_name="filtered_trades.csv",
+        mime="text/csv",
+    )
+
+# ==================== Tab 8: 參數快照 ====================
+with tab_cfg:
+    st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
+    view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
+    if view_mode == "JSON 結構":
+        st.json(clean_cfg)
+    else:
+        cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
+        st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
+
+# ==================== Tab 9: 方法與假設 ====================
+with tab_method:
+    st.subheader("方法論與假設揭露")
+    wf_note = (
+        "已載入滾動 Walk-Forward 輸出表並於回測分頁呈現。"
+        if has_walk_forward
+        else "目前僅提供單一切分點（2017–2021 vs 2022–2026）對照，尚未納入滾動 Walk-Forward 驗證輸出。"
+    )
+    st.markdown(
+        f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
+        "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
+        "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
+        "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
+        "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
+        f"- **驗證範圍：** {wf_note}"
+    )
 
 st.divider()
 st.caption(
