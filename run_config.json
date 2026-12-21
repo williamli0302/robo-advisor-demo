@@ -1,5 +1,4 @@
 {
-  "seed": 42,
   "tickers": [
     "SPY",
     "VXUS",
@@ -7,30 +6,13 @@
     "GLD",
     "SHV"
   ],
-  "risk_assets": [
-    "SPY",
-    "VXUS",
-    "GLD"
-  ],
-  "defensive_ticker": "SHV",
-  "start_date": "2016-01-01",
-  "end_date": "2026-12-01",
   "backtest_start": "2017-06-01",
+  "end_date": "2026-11-30",
   "initial_capital": 100000.0,
   "vol_window": 60,
   "ma_window": 120,
-  "trend_cut_ratio": 0.5,
   "max_shv_weight": 0.3,
   "drift_threshold": 0.05,
   "fee_rate": 0.0005,
-  "slippage_rate": 0.0005,
-  "data_path": "/Users/test/Downloads/data/cross_asset_prices.csv",
-  "yf_cache_dir": "/Users/test/Downloads/data/.yf_cache",
-  "config_snapshot_path": "/Users/test/Downloads/outputs/run_config.json",
-  "trades_path": "/Users/test/Downloads/outputs/trades.csv",
-  "fixed_trades_path": "/Users/test/Downloads/outputs/fixed_60_40_trades.csv",
-  "nav_path": "/Users/test/Downloads/outputs/nav_comparison.csv",
-  "stress_path": "/Users/test/Downloads/outputs/stress_periods.csv",
-  "sensitivity_path": "/Users/test/Downloads/outputs/sensitivity_grid.csv",
-  "chart_path": "/Users/test/Downloads/outputs/performance_overview.png"
+  "slippage_rate": 0.0005
 }
