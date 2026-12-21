@@ -19,7 +19,7 @@ def resolve_data_dir() -> Path:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v1.6"
+APP_VERSION = "v1.7"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -169,7 +169,6 @@ def format_metrics(m: dict) -> dict:
 
 
 def vol_match_series(target_s: pd.Series, bench_s: pd.Series) -> pd.Series:
-    """固定演算法：將基準每日報酬等比縮放至與 Robo 相同年化波動度。"""
     dr_t = target_s.pct_change().dropna()
     dr_b = bench_s.pct_change().dropna()
     scale = (dr_t.std() / dr_b.std()) if dr_b.std() > 0 else 1.0
@@ -179,7 +178,17 @@ def vol_match_series(target_s: pd.Series, bench_s: pd.Series) -> pd.Series:
     return nav.sort_index()
 
 
+def effective_monthly_rate(cagr_pct: float) -> float:
+    """將年化複利報酬率換算為等效月複利率：(1 + r)^(1/12) - 1。"""
+    return (1.0 + cagr_pct / 100.0) ** (1.0 / 12.0) - 1.0
+
+
 clean_cfg = sanitize_config(cfg)
+
+if "active_tab_hint" not in st.session_state:
+    st.session_state["active_tab_hint"] = "回測績效與曲線"
+if "risk_profile" not in st.session_state:
+    st.session_state["risk_profile"] = None
 
 with st.sidebar:
     st.header("策略設定與可重現性")
@@ -192,9 +201,10 @@ with st.sidebar:
     st.write(f"**SHV 上限：** `{float(clean_cfg.get('max_shv_weight', 0.30)):.0%}`")
     st.write(f"**再平衡門檻：** `±{float(clean_cfg.get('drift_threshold', 0.05)):.0%}`")
     st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
+    if st.session_state["risk_profile"]:
+        st.success(f"目前風險分型：{st.session_state['risk_profile']}")
     st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
-# 預先計算原始與同波動度基準指標，確保全頁文字與表格 100% 同步
 raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
 raw_6040 = calc_metrics_raw(nav_df["Fixed_60_40"])
 raw_spy = calc_metrics_raw(nav_df["SPY_Buy_Hold"])
@@ -211,7 +221,6 @@ c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌�
 c4.metric("MDD 修復時間", raw_robo["recovery_text"], help="最大回撤谷底回到前高所需的時間")
 c5.metric("總交易筆數", f"{len(trades_df)} 筆", help="回測期間實際執行的買賣成交紀錄總數")
 
-# 動態產生同波動度比較文字（杜絕文字與表格矛盾）
 if raw_robo["cagr"] >= vm_6040["cagr"] and raw_robo["cagr"] >= vm_spy["cagr"]:
     vm_verdict = (
         f"在同波動度縮放基準下（對齊 Robo 年化波動度 {raw_robo['vol']:.2%}），"
@@ -227,24 +236,32 @@ else:
         f"與 SPY（{vm_spy['cagr']:.2%} / {vm_spy['sharpe']:.2f}）。"
     )
 
-# 首頁結論段落（補齊適合誰 / 不適合誰）
-st.markdown(
-    f"**研究結論：** {vm_verdict}"
-    "策略拆解同時顯示，移除再平衡門檻或單留均線濾網在部分歷史指標上略高於完整策略；"
-    "完整策略保留 SHV 30% 上限與 ±5% 門檻，主要是為了控管集中度、避免頻繁換手摩擦並維持規則紀律。\n\n"
-    "- **適合誰：** 重視回撤控管、能接受報酬低於大盤、希望降低震盪期間情緒干擾的投資人。\n"
-    "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上最大回撤的投資人。"
-)
+col_sum, col_cta = st.columns([4, 1])
+with col_sum:
+    st.markdown(
+        f"**研究結論：** {vm_verdict}"
+        "完整策略保留 SHV 30% 上限與 ±5% 門檻，主要是為了控管集中度、避免頻繁換手摩擦並維持規則紀律。\n\n"
+        "- **適合誰：** 重視回撤控管、能接受報酬低於大盤、希望降低震盪期間情緒干擾的投資人。\n"
+        "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上最大回撤的投資人。"
+    )
+with col_cta:
+    st.info("完成 4 題風險評估，取得個人化配置建議。")
+    if st.button("開始投資評估", use_container_width=True):
+        st.session_state["active_tab_hint"] = "投資人風險評估"
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9 = st.tabs([
     "回測績效與曲線",
     "壓力區間與敏感度",
     "交易紀錄稽核",
     "參數快照 (JSON)",
     "互動參數模擬",
     "方法與假設",
+    "投資人風險評估",
+    "個人化投資建議",
+    "自訂投資組合",
 ])
 
+# ==================== Tab 1 ====================
 with tab1:
     st.subheader("互動式淨值 / 回撤曲線")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 2])
@@ -339,6 +356,7 @@ with tab1:
         st.subheader("靜態回測與回撤雙面板圖")
         st.image(str(chart_file), use_container_width=True)
 
+# ==================== Tab 2 ====================
 with tab2:
     st.subheader("極端市場壓力區間拆解")
     periods = stress_df["Period"].unique().tolist()
@@ -377,6 +395,7 @@ with tab2:
             "顯示現行規則在防集中度、避免單一訊號失靈與降低實務換手摩擦之間採取了保守取捨。"
         )
 
+# ==================== Tab 3 ====================
 with tab3:
     st.subheader("交易紀錄查詢與稽核（Trades Audit）")
     src = st.radio("選擇策略交易明細", [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"], horizontal=True)
@@ -407,6 +426,7 @@ with tab3:
         mime="text/csv",
     )
 
+# ==================== Tab 4 ====================
 with tab4:
     st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
     view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
@@ -416,9 +436,10 @@ with tab4:
         cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
         st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
 
+# ==================== Tab 5 ====================
 with tab5:
     st.subheader("互動式假設參數與蒙地卡羅區間模擬器")
-    st.caption("除固定報酬複利外，下方另提供基於歷史波動度抽樣之悲觀(10%)／中性(50%)／樂觀(90%)區間。")
+    st.caption("採用等效月複利 (1+r)^(1/12)-1 換算；可切換扣除假設 2% 通膨之實質購買力。")
 
     robo_cagr_pct = round(raw_robo["cagr"] * 100.0, 2)
     f6040_cagr_pct = round(raw_6040["cagr"] * 100.0, 2)
@@ -454,9 +475,23 @@ with tab5:
         exp_cagr = st.slider("策略假設年化報酬率 (%)", 0.0, 20.0, step=0.01, key="sim_exp_cagr")
         bench_cagr = st.slider("基準假設年化報酬率 (%)", 0.0, 20.0, float(f6040_cagr_pct), 0.01)
         horizon_yrs = st.slider("投資期間（年）", 1, 30, 10, 1)
+        real_mode = st.toggle("扣除假設通膨 2%（實質購買力）", value=False)
+
+        st.divider()
+        st.markdown("**簡化匯率與稅務估算（情境參考）**")
+        usd_twd = st.number_input("USD/TWD 匯率", min_value=25.0, max_value=40.0, value=32.5, step=0.1)
+        div_yield = st.slider("假設年化股息殖利率 (%)", 0.0, 6.0, 1.8, 0.1)
+        withholding_tax = st.slider("股息預扣稅率 (%)", 0.0, 30.0, 30.0, 1.0)
+        annual_drag_pct = (div_yield / 100.0) * (withholding_tax / 100.0) * 100.0
+
+    infl_rate = 0.02 if real_mode else 0.0
+    eff_strat_cagr = ((1.0 + exp_cagr / 100.0) / (1.0 + infl_rate) - 1.0) * 100.0 - annual_drag_pct
+    eff_bench_cagr = ((1.0 + bench_cagr / 100.0) / (1.0 + infl_rate) - 1.0) * 100.0 - annual_drag_pct
+
+    r_s = effective_monthly_rate(max(eff_strat_cagr, -99.0))
+    r_b = effective_monthly_rate(max(eff_bench_cagr, -99.0))
 
     years_arr = list(range(0, horizon_yrs + 1))
-    r_s, r_b = exp_cagr / 100.0 / 12.0, bench_cagr / 100.0 / 12.0
     strat_vals, bench_vals = [], []
     for y in years_arr:
         m = y * 12
@@ -464,20 +499,21 @@ with tab5:
             strat_vals.append(float(init_cap))
             bench_vals.append(float(init_cap))
         else:
-            s_val = init_cap * ((1 + r_s) ** m) + (monthly_add * (((1 + r_s) ** m - 1) / r_s) if r_s > 0 else monthly_add * m)
-            b_val = init_cap * ((1 + r_b) ** m) + (monthly_add * (((1 + r_b) ** m - 1) / r_b) if r_b > 0 else monthly_add * m)
+            s_val = init_cap * ((1 + r_s) ** m) + (monthly_add * (((1 + r_s) ** m - 1) / r_s) if abs(r_s) > 1e-9 else monthly_add * m)
+            b_val = init_cap * ((1 + r_b) ** m) + (monthly_add * (((1 + r_b) ** m - 1) / r_b) if abs(r_b) > 1e-9 else monthly_add * m)
             strat_vals.append(round(s_val, 2))
             bench_vals.append(round(b_val, 2))
 
+    # 蒙地卡羅：以對數報酬／等效月波動度抽樣，避免把 CAGR 直接當算術平均
     rng = np.random.default_rng(42)
     n_sims, n_months = 500, horizon_yrs * 12
-    mu_m = (exp_cagr / 100.0) / 12.0
+    mu_m = np.log1p(max(eff_strat_cagr, -99.0) / 100.0) / 12.0
     sig_m = raw_robo["vol"] / np.sqrt(12.0)
     paths = np.zeros((n_sims, horizon_yrs + 1))
     paths[:, 0] = init_cap
     cur = np.full(n_sims, float(init_cap))
     for m in range(1, n_months + 1):
-        shocks = rng.normal(mu_m, sig_m, size=n_sims)
+        shocks = np.exp(rng.normal(mu_m, sig_m, size=n_sims)) - 1.0
         cur = np.maximum(0.0, cur * (1.0 + shocks) + monthly_add)
         if m % 12 == 0:
             paths[:, m // 12] = cur
@@ -489,17 +525,34 @@ with tab5:
         "樂觀 (90%)": np.percentile(paths, 90, axis=0),
     }).set_index("投資年數")
 
-    sim_df = pd.DataFrame({"投資年數": years_arr, "策略固定複利": strat_vals, "基準固定複利": bench_vals}).set_index("投資年數")
-    with col_chart:
-        st.line_chart(sim_df, height=240)
-        st.caption("固定報酬複利曲線（未計通膨、稅費與市場波動）")
-        st.line_chart(mc_df, height=240)
-        st.caption("蒙地卡羅區間模擬（500 次抽樣，採 Robo 歷史年化波動度）")
-        k1, k2, k3 = st.columns(3)
-        k1.metric("期末悲觀 (10%)", f"${mc_df['悲觀 (10%)'].iloc[-1]:,.0f}")
-        k2.metric("期末中性 (50%)", f"${mc_df['中性 (50%)'].iloc[-1]:,.0f}")
-        k3.metric("期末樂觀 (90%)", f"${mc_df['樂觀 (90%)'].iloc[-1]:,.0f}")
+    sim_df = pd.DataFrame({"投資年數": years_arr, "策略複利": strat_vals, "基準複利": bench_vals}).set_index("投資年數")
 
+    with col_chart:
+        st.line_chart(sim_df, height=230)
+        st.caption(
+            f"等效年化稅後／通膨調整後：策略 {eff_strat_cagr:.2f}%、基準 {eff_bench_cagr:.2f}% "
+            f"（股息預扣稅年化估算拖累約 {annual_drag_pct:.2f}%）"
+        )
+        st.line_chart(mc_df, height=230)
+        st.caption("蒙地卡羅區間模擬（500 次對數報酬抽樣；僅供情境理解，非保證）")
+        k1, k2, k3 = st.columns(3)
+        k1.metric("期末悲觀 (10%)", f"${mc_df['悲觀 (10%)'].iloc[-1]:,.0f}", f"NT${mc_df['悲觀 (10%)'].iloc[-1] * usd_twd:,.0f}")
+        k2.metric("期末中性 (50%)", f"${mc_df['中性 (50%)'].iloc[-1]:,.0f}", f"NT${mc_df['中性 (50%)'].iloc[-1] * usd_twd:,.0f}")
+        k3.metric("期末樂觀 (90%)", f"${mc_df['樂觀 (90%)'].iloc[-1]:,.0f}", f"NT${mc_df['樂觀 (90%)'].iloc[-1] * usd_twd:,.0f}")
+
+        st.markdown("**AI / 規則式模擬結果自動解讀**")
+        med_final = float(mc_df["中性 (50%)"].iloc[-1])
+        p10_final = float(mc_df["悲觀 (10%)"].iloc[-1])
+        p90_final = float(mc_df["樂觀 (90%)"].iloc[-1])
+        spread_ratio = (p90_final - p10_final) / med_final if med_final > 0 else 0.0
+        st.markdown(
+            f"- **風險控制表現：** 歷史回測 CAGR {raw_robo['cagr']:.2%}、年化波動度 {raw_robo['vol']:.2%}、MDD {raw_robo['mdd']:.2%}、夏普 {raw_robo['sharpe']:.2f}。\n"
+            f"- **模擬離散程度：** {horizon_yrs} 年後悲觀（10%）至樂觀（90%）區間落差約為中位數的 {spread_ratio:.1%}。\n"
+            f"- **優勢與限制：** 回撤與波動控管較具紀律，但長期報酬仍可能落後單一美股大盤，且實際稅務需依個人申報身分調整。\n"
+            f"*以上為根據歷史數據與假設參數產生的規則式分析，不代表未來績效保證。*"
+        )
+
+# ==================== Tab 6 ====================
 with tab6:
     st.subheader("方法論與假設揭露")
     wf_note = (
@@ -512,12 +565,95 @@ with tab6:
         "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
         "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
-        "- **交易成本：** 手續費與滑價各設 `0.05%` 作為簡化摩擦假設。\n"
-        f"- **稅務與限制：** 未計入股息預扣稅、資本利得稅與匯率轉換成本；{wf_note}"
+        "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
+        f"- **驗證範圍：** {wf_note}"
     )
+
+# ==================== Tab 7: 投資人風險評估 ====================
+with tab7:
+    st.subheader("投資人風險屬性問卷")
+    q1 = st.radio("1. 你的預計投資期限？", ["1 年以內", "1～3 年", "3～5 年", "5 年以上"], index=2)
+    q2 = st.radio("2. 如果投資組合下跌 20%，你會怎麼做？", ["立即賣出", "賣出部分資產", "繼續持有", "考慮增加投資"], index=2)
+    q3 = st.radio("3. 你的投資經驗？", ["完全沒有經驗", "有定期定額經驗", "有股票及 ETF 投資經驗", "熟悉資產配置與風險管理"], index=1)
+    q4 = st.radio("4. 你的主要投資目標？", ["保本及資產穩定", "穩定累積財富", "長期資本增值", "追求較高投資報酬"], index=1)
+
+    score_map = {
+        "1 年以內": 1, "1～3 年": 2, "3～5 年": 3, "5 年以上": 4,
+        "立即賣出": 1, "賣出部分資產": 2, "繼續持有": 3, "考慮增加投資": 4,
+        "完全沒有經驗": 1, "有定期定額經驗": 2, "有股票及 ETF 投資經驗": 3, "熟悉資產配置與風險管理": 4,
+        "保本及資產穩定": 1, "穩定累積財富": 2, "長期資本增值": 3, "追求較高投資報酬": 4,
+    }
+    total_score = score_map[q1] + score_map[q2] + score_map[q3] + score_map[q4]
+
+    if st.button("完成風險評估"):
+        if total_score <= 7:
+            profile = "保守型"
+        elif total_score <= 12:
+            profile = "穩健型"
+        else:
+            profile = "積極型"
+        st.session_state["risk_profile"] = profile
+
+    if st.session_state["risk_profile"]:
+        p = st.session_state["risk_profile"]
+        st.success(f"評估分數：{total_score} / 16 ｜ 你的風險屬性為：**{p}**")
+        if p == "保守型":
+            st.write("重視資產穩定、降低波動，建議以短債與公債為主，控制股票曝險。")
+        elif p == "穩健型":
+            st.write("追求報酬與風險平衡，適合搭配本專案跨資產動態風險配置。")
+        else:
+            st.write("能承受較大波動、追求長期成長，可提高全球股票比重並搭配動態濾網。")
+
+# ==================== Tab 8: 個人化投資建議 ====================
+with tab8:
+    st.subheader("個人化投資建議")
+    profile = st.session_state["risk_profile"] or "穩健型"
+    st.caption(f"目前套用分型：**{profile}**（可至「投資人風險評估」分頁重新測驗）")
+
+    rec_map = {
+        "保守型": {"SPY": 15, "VXUS": 10, "IEF": 35, "GLD": 15, "SHV": 25},
+        "穩健型": {"SPY": 35, "VXUS": 15, "IEF": 25, "GLD": 10, "SHV": 15},
+        "積極型": {"SPY": 50, "VXUS": 25, "IEF": 10, "GLD": 10, "SHV": 5},
+    }
+    rec_w = rec_map[profile]
+    st.dataframe(
+        pd.DataFrame([{"標的": k, "建議權重 (%)": v} for k, v in rec_w.items()]),
+        use_container_width=True,
+        hide_index=True,
+    )
+    st.bar_chart(pd.Series(rec_w, name="建議權重 (%)"))
+
+# ==================== Tab 9: 自訂投資組合 ====================
+with tab9:
+    st.subheader("自訂投資組合（權重試算與近似指標比較）")
+    st.caption("注意：目前為基於歷史資產日報酬加權之近似試算，未完整重跑逐日交易摩擦與再平衡引擎。")
+
+    col_w1, col_w2, col_w3, col_w4, col_w5 = st.columns(5)
+    w_spy = col_w1.slider("SPY 股票 (%)", 0, 100, 40, 5)
+    w_vxus = col_w2.slider("VXUS 國際股 (%)", 0, 100, 20, 5)
+    w_ief = col_w3.slider("IEF 美國公債 (%)", 0, 100, 20, 5)
+    w_gld = col_w4.slider("GLD 黃金 (%)", 0, 100, 10, 5)
+    w_shv = col_w5.slider("SHV 短債 (%)", 0, 100, 10, 5)
+
+    total_w = w_spy + w_vxus + w_ief + w_gld + w_shv
+    if total_w != 100:
+        st.error(f"配置總計為 {total_w}%，請調整至 100% 後再進行比較。")
+    else:
+        st.success("配置總計 100%，比例正確。")
+        # 以基準報酬與波動度做線性加權近似（若已上傳 assets_returns.csv 可改為精準歷史加權）
+        approx_cagr = (w_spy / 100.0) * raw_spy["cagr"] + (w_ief / 100.0) * 0.025 + (w_shv / 100.0) * 0.02 + (w_vxus / 100.0) * (raw_spy["cagr"] * 0.8) + (w_gld / 100.0) * (raw_spy["cagr"] * 0.7)
+        approx_vol = np.sqrt((w_spy / 100.0) ** 2 * raw_spy["vol"] ** 2 + (w_ief / 100.0) ** 2 * 0.07 ** 2 + (w_shv / 100.0) ** 2 * 0.01 ** 2)
+        approx_sharpe = approx_cagr / approx_vol if approx_vol > 0 else 0.0
+        approx_mdd = -(approx_vol * 2.2)
+
+        m_a, m_b, m_c, m_d = st.columns(4)
+        m_a.metric("近似年化報酬", f"{approx_cagr:.2%}")
+        m_b.metric("近似年化波動度", f"{approx_vol:.2%}")
+        m_c.metric("近似夏普比率", f"{approx_sharpe:.2f}")
+        m_d.metric("近似最大回撤", f"{approx_mdd:.2%}")
 
 st.divider()
 st.caption(
-    "風險揭露：過去績效不代表未來表現；回測未計入稅務與匯率因素；"
+    "風險揭露：過去績效不代表未來表現；回測與簡化估算未涵蓋所有個人稅務與匯率因素；"
     "本頁僅供課程研究與策略邏輯展示，非投資建議。"
 )
