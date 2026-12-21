@@ -28,7 +28,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.0"
+APP_VERSION = "v2.1"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -332,8 +332,12 @@ with tab_quiz:
 # ==================== Tab 2: 個人化投資建議 ====================
 with tab_rec:
     st.subheader("個人化投資建議")
+    has_assessed = st.session_state["risk_profile"] is not None
     profile = st.session_state["risk_profile"] or "穩健型"
-    st.caption(f"目前套用分型：**{profile}**（可至「投資人風險評估」分頁重新測驗）")
+    if has_assessed:
+        st.caption(f"依您的風險評估結果：**{profile}**（可至「投資人風險評估」分頁重新測驗）")
+    else:
+        st.caption("預設範例：穩健型（尚未完成風險評估；可先至「投資人風險評估」分頁作答以產生個人化結果）")
 
     rec_map = {
         "保守型": {"SPY": 15, "VXUS": 10, "IEF": 35, "GLD": 15, "SHV": 25},
@@ -665,7 +669,11 @@ with tab_trades:
     if reason_kw.strip():
         filtered = filtered[filtered["reason"].astype(str).str.contains(reason_kw.strip(), case=False, na=False)]
 
-    st.write(f"目前顯示：**{len(filtered)}** 筆交易 ｜ 區間手續費總計：**${filtered['fee_tax'].sum():,.2f}**")
+    st.write(
+        f"目前顯示：**{len(filtered)}** 筆交易 ｜ "
+        f"區間交易成本（手續費＋滑價）總計：**${filtered['fee_tax'].sum():,.2f}**"
+    )
+    st.caption("成本口徑說明：`fee_tax` 欄位為手續費（0.05%）與滑價（0.05%）合計估算，已包含滑價。")
     st.dataframe(filtered, use_container_width=True, hide_index=True, height=400)
     st.download_button(
         "下載篩選後的交易紀錄 CSV",
@@ -697,7 +705,7 @@ with tab_method:
         "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
         "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
-        "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
+        "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`（交易稽核總額已含滑價）；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
         f"- **驗證範圍：** {wf_note}"
     )
 
