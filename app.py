@@ -7,10 +7,7 @@ import pandas as pd
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
-CANDIDATE_DIRS = [
-    BASE_DIR / "outputs",
-    BASE_DIR,
-]
+CANDIDATE_DIRS = [BASE_DIR / "outputs", BASE_DIR]
 
 
 def resolve_data_dir() -> Path:
@@ -22,27 +19,17 @@ def resolve_data_dir() -> Path:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v1.3"
+APP_VERSION = "v1.4"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
-st.set_page_config(
-    page_title="跨資產理財機器人 Demo",
-    layout="wide",
-)
+st.set_page_config(page_title="跨資產理財機器人 Demo", layout="wide")
 
 st.title("跨資產動態風險理財機器人")
 st.caption(
     f"IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡 "
     f"（資料截至 {DATA_CUTOFF}｜{APP_VERSION}）"
 )
-
-
-def load_optional_csv(filename: str, index_col: int | None = None, parse_dates: bool = False) -> pd.DataFrame | None:
-    path = DATA_DIR / filename
-    if not path.exists():
-        return None
-    return pd.read_csv(path, index_col=index_col, parse_dates=parse_dates)
 
 
 @st.cache_data
@@ -56,27 +43,40 @@ def load_artifacts(data_dir_str: str):
     stress_df = pd.read_csv(data_dir / "stress_periods.csv")
     sens_df = pd.read_csv(data_dir / "sensitivity_grid.csv")
 
-    ablation_path = data_dir / "ablation_summary.csv"
-    oos_path = data_dir / "oos_split.csv"
-    weights_path = data_dir / "weights_history.csv"
-
-    ablation_df = pd.read_csv(ablation_path) if ablation_path.exists() else None
-    oos_df = pd.read_csv(oos_path) if oos_path.exists() else None
-    weights_df = pd.read_csv(weights_path, index_col=0, parse_dates=True) if weights_path.exists() else None
-    return cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df, ablation_df, oos_df, weights_df
+    ablation_df = pd.read_csv(data_dir / "ablation_summary.csv") if (data_dir / "ablation_summary.csv").exists() else None
+    oos_df = pd.read_csv(data_dir / "oos_split.csv") if (data_dir / "oos_split.csv").exists() else None
+    weights_df = (
+        pd.read_csv(data_dir / "weights_history.csv", index_col=0, parse_dates=True)
+        if (data_dir / "weights_history.csv").exists()
+        else None
+    )
+    wf_summary_df = (
+        pd.read_csv(data_dir / "walk_forward_summary.csv")
+        if (data_dir / "walk_forward_summary.csv").exists()
+        else None
+    )
+    wf_nav_df = (
+        pd.read_csv(data_dir / "walk_forward_nav.csv", index_col=0, parse_dates=True)
+        if (data_dir / "walk_forward_nav.csv").exists()
+        else None
+    )
+    return (
+        cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df,
+        ablation_df, oos_df, weights_df, wf_summary_df, wf_nav_df,
+    )
 
 
 try:
-    cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df, ablation_df, oos_df, weights_df = load_artifacts(
-        str(DATA_DIR)
-    )
+    (
+        cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df,
+        ablation_df, oos_df, weights_df, wf_summary_df, wf_nav_df,
+    ) = load_artifacts(str(DATA_DIR))
 except Exception as e:
     st.error(f"讀取檔案失敗，請確認必要資料檔已上傳至 GitHub 根目錄或 outputs/。錯誤訊息：{e}")
     st.stop()
 
 
 def sanitize_config(obj):
-    """遞迴移除本機路徑、快取路徑與隨機種子欄位。"""
     hidden_key_words = ("path", "dir", "cache", "seed", "file", "output")
     if isinstance(obj, dict):
         cleaned = {}
@@ -150,7 +150,6 @@ def vol_match_series(target_s: pd.Series, bench_s: pd.Series) -> pd.Series:
 
 clean_cfg = sanitize_config(cfg)
 
-# 側邊欄
 with st.sidebar:
     st.header("策略設定與可重現性")
     st.caption(f"版本：{APP_VERSION} ｜ 資料截至：{DATA_CUTOFF}")
@@ -164,7 +163,6 @@ with st.sidebar:
     st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
     st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
-# 頂部關鍵指標卡
 raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
 raw_6040 = calc_metrics_raw(nav_df["Fixed_60_40"])
 raw_spy = calc_metrics_raw(nav_df["SPY_Buy_Hold"])
@@ -184,7 +182,6 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "方法與假設",
 ])
 
-# ==================== Tab 1 ====================
 with tab1:
     st.subheader("互動式淨值 / 回撤曲線")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 2])
@@ -218,13 +215,11 @@ with tab1:
     else:
         st.warning("請至少勾選一項策略。")
 
-    # 五檔資產權重堆疊面積圖
     if weights_df is not None and not weights_df.empty:
         st.divider()
         st.subheader("五檔資產權重變化（堆疊面積圖）")
         w_plot = weights_df.loc[str(date_range[0]):str(date_range[1])].resample("ME").last().fillna(0.0) * 100.0
         st.area_chart(w_plot, height=300)
-        st.caption("各資產月底權重占比（%），可觀察震盪期間資金轉向 SHV 避險的變化。")
 
     st.divider()
     st.subheader("樣本內 vs 樣本外期間切分驗證（2017–2021 vs 2022–2026）")
@@ -249,6 +244,14 @@ with tab1:
                     "MDD": f"{m['mdd']:.2%}",
                 })
         st.dataframe(pd.DataFrame(split_rows), use_container_width=True, hide_index=True)
+
+    if wf_summary_df is not None and not wf_summary_df.empty:
+        st.divider()
+        st.subheader("滾動 Walk-Forward 驗證（2 年訓練 / 1 年測試）")
+        st.dataframe(wf_summary_df, use_container_width=True, hide_index=True)
+        if wf_nav_df is not None and not wf_nav_df.empty:
+            joined_wf = nav_df[["Robo_IVP_Trend", "Fixed_60_40"]].join(wf_nav_df, how="inner")
+            st.line_chart(joined_wf, height=300)
 
     st.divider()
     st.subheader("同波動度基準比較（將基準縮放至與 Robo 相同年化波動度）")
@@ -275,7 +278,6 @@ with tab1:
     if chart_file.exists():
         st.image(str(chart_file), use_container_width=True)
 
-# ==================== Tab 2 ====================
 with tab2:
     st.subheader("極端市場壓力區間拆解")
     periods = stress_df["Period"].unique().tolist()
@@ -310,7 +312,6 @@ with tab2:
         st.subheader("策略拆解分析（Ablation Study）")
         st.dataframe(ablation_df, use_container_width=True, hide_index=True)
 
-# ==================== Tab 3 ====================
 with tab3:
     st.subheader("交易紀錄查詢與稽核（Trades Audit）")
     src = st.radio("選擇策略交易明細", [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"], horizontal=True)
@@ -334,11 +335,13 @@ with tab3:
 
     st.write(f"目前顯示：**{len(filtered)}** 筆交易 ｜ 區間手續費總計：**${filtered['fee_tax'].sum():,.2f}**")
     st.dataframe(filtered, use_container_width=True, hide_index=True, height=400)
+    st.download_button(
+        "下載篩選後的交易紀錄 CSV",
+        filtered.to_csv(index=False).encode("utf-8-sig"),
+        file_name="filtered_trades.csv",
+        mime="text/csv",
+    )
 
-    csv_bytes = filtered.to_csv(index=False).encode("utf-8-sig")
-    st.download_button("下載篩選後的交易紀錄 CSV", csv_bytes, file_name="filtered_trades.csv", mime="text/csv")
-
-# ==================== Tab 4 ====================
 with tab4:
     st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
     view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
@@ -348,7 +351,6 @@ with tab4:
         cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
         st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
 
-# ==================== Tab 5 ====================
 with tab5:
     st.subheader("互動式假設參數與蒙地卡羅區間模擬器")
     st.caption("除固定報酬複利外，下方另提供基於歷史波動度抽樣之悲觀(10%)／中性(50%)／樂觀(90%)區間。")
@@ -403,8 +405,7 @@ with tab5:
             bench_vals.append(round(b_val, 2))
 
     rng = np.random.default_rng(42)
-    n_sims = 500
-    n_months = horizon_yrs * 12
+    n_sims, n_months = 500, horizon_yrs * 12
     mu_m = (exp_cagr / 100.0) / 12.0
     sig_m = raw_robo["vol"] / np.sqrt(12.0)
     paths = np.zeros((n_sims, horizon_yrs + 1))
@@ -434,7 +435,6 @@ with tab5:
         k2.metric("期末中性 (50%)", f"${mc_df['中性 (50%)'].iloc[-1]:,.0f}")
         k3.metric("期末樂觀 (90%)", f"${mc_df['樂觀 (90%)'].iloc[-1]:,.0f}")
 
-# ==================== Tab 6 ====================
 with tab6:
     st.subheader("方法論與假設揭露")
     st.markdown(
@@ -443,10 +443,9 @@ with tab6:
         "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
         "- **交易成本：** 手續費與滑價各設 `0.05%` 作為簡化摩擦假設。\n"
-        "- **稅務與限制：** 未計入股息預扣稅、資本利得稅與匯率轉換成本；回測頁已補充 2017–2021／2022–2026 兩段期間切分驗證。"
+        "- **稅務與限制：** 未計入股息預扣稅、資本利得稅與匯率轉換成本；回測頁已補充樣本內／樣本外切分與 2 年訓練／1 年測試滾動 Walk-Forward 驗證。"
     )
 
-# 固定頁尾風險揭露
 st.divider()
 st.caption(
     "風險揭露：過去績效不代表未來表現；回測未計入稅務與匯率因素；"
