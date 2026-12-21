@@ -28,7 +28,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.1"
+APP_VERSION = "v2.2"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -329,7 +329,7 @@ with tab_quiz:
         else:
             st.write("能承受較大波動、追求長期成長，可提高全球股票比重並搭配動態濾網。")
 
-# ==================== Tab 2: 個人化投資建議 ====================
+# ==================== Tab 2: 個人化投資建議 + 模擬委託預覽 (Dry-run) ====================
 with tab_rec:
     st.subheader("個人化投資建議")
     has_assessed = st.session_state["risk_profile"] is not None
@@ -351,6 +351,29 @@ with tab_rec:
         hide_index=True,
     )
     st.bar_chart(pd.Series(rec_w, name="建議權重 (%)"))
+
+    st.divider()
+    st.subheader("模擬券商委託預覽（Dry-run Mock｜未連線真實券商）")
+    st.caption("僅示範下單前的配置金額與交易成本拆解；不會儲存憑證、也不會送出任何真實委託。")
+    inv_amt = st.number_input("預計投入總金額 (USD)", min_value=1000, max_value=10000000, value=100000, step=5000)
+    fee_slip_rate = float(clean_cfg.get("fee_rate", 0.0005)) + float(clean_cfg.get("slippage_rate", 0.0005))
+
+    order_rows = []
+    for tkr, pct in rec_w.items():
+        notional = inv_amt * (pct / 100.0)
+        est_cost = notional * fee_slip_rate
+        order_rows.append({
+            "標的": tkr,
+            "方向": "BUY (模擬)",
+            "目標權重": f"{pct}%",
+            "預估投入金額 ($)": round(notional, 2),
+            "預估成本（手續費+滑價 0.10%）": round(est_cost, 2),
+        })
+    order_df = pd.DataFrame(order_rows)
+    st.dataframe(order_df, use_container_width=True, hide_index=True)
+    st.write(f"預估總交易成本：**${order_df['預估成本（手續費+滑價 0.10%）'].sum():,.2f}**（未含匯率轉換與海外券商電匯費）")
+    ack = st.checkbox("我了解此為課程展示用模擬委託清單，非實際券商下單與投資建議。")
+    st.button("產生模擬確認單（Dry-run）", disabled=not ack)
 
 # ==================== Tab 3: 回測績效與曲線 ====================
 with tab_perf:
@@ -486,7 +509,7 @@ with tab_stress:
             "顯示現行規則在防集中度、避免單一訊號失靈與降低實務換手摩擦之間採取了保守取捨。"
         )
 
-# ==================== Tab 5: 互動參數模擬 ====================
+# ==================== Tab 5: 互動參數模擬（稅前 vs 稅後／匯率情境） ====================
 with tab_sim:
     st.subheader("互動式假設參數與蒙地卡羅區間模擬器")
     st.caption("採用等效月複利 (1+r)^(1/12)-1 換算；可切換扣除假設 2% 通膨之實質購買力。")
@@ -528,30 +551,35 @@ with tab_sim:
         real_mode = st.toggle("扣除假設通膨 2%（實質購買力）", value=False)
 
         st.divider()
-        st.markdown("**簡化匯率與稅務估算（情境參考）**")
+        st.markdown("**簡化匯率與稅務估算（方向性參考）**")
         usd_twd = st.number_input("USD/TWD 匯率", min_value=25.0, max_value=40.0, value=32.5, step=0.1)
         div_yield = st.slider("假設年化股息殖利率 (%)", 0.0, 6.0, 1.8, 0.1)
         withholding_tax = st.slider("股息預扣稅率 (%)", 0.0, 30.0, 30.0, 1.0)
         annual_drag_pct = (div_yield / 100.0) * (withholding_tax / 100.0) * 100.0
 
     infl_rate = 0.02 if real_mode else 0.0
-    eff_strat_cagr = ((1.0 + exp_cagr / 100.0) / (1.0 + infl_rate) - 1.0) * 100.0 - annual_drag_pct
+    pre_tax_strat_cagr = ((1.0 + exp_cagr / 100.0) / (1.0 + infl_rate) - 1.0) * 100.0
+    eff_strat_cagr = pre_tax_strat_cagr - annual_drag_pct
     eff_bench_cagr = ((1.0 + bench_cagr / 100.0) / (1.0 + infl_rate) - 1.0) * 100.0 - annual_drag_pct
 
     r_s = effective_monthly_rate(max(eff_strat_cagr, -99.0))
+    r_pre = effective_monthly_rate(max(pre_tax_strat_cagr, -99.0))
     r_b = effective_monthly_rate(max(eff_bench_cagr, -99.0))
 
     years_arr = list(range(0, horizon_yrs + 1))
-    strat_vals, bench_vals = [], []
+    strat_vals, pre_vals, bench_vals = [], [], []
     for y in years_arr:
         m = y * 12
         if m == 0:
             strat_vals.append(float(init_cap))
+            pre_vals.append(float(init_cap))
             bench_vals.append(float(init_cap))
         else:
             s_val = init_cap * ((1 + r_s) ** m) + (monthly_add * (((1 + r_s) ** m - 1) / r_s) if abs(r_s) > 1e-9 else monthly_add * m)
+            p_val = init_cap * ((1 + r_pre) ** m) + (monthly_add * (((1 + r_pre) ** m - 1) / r_pre) if abs(r_pre) > 1e-9 else monthly_add * m)
             b_val = init_cap * ((1 + r_b) ** m) + (monthly_add * (((1 + r_b) ** m - 1) / r_b) if abs(r_b) > 1e-9 else monthly_add * m)
             strat_vals.append(round(s_val, 2))
+            pre_vals.append(round(p_val, 2))
             bench_vals.append(round(b_val, 2))
 
     rng = np.random.default_rng(42)
@@ -574,13 +602,13 @@ with tab_sim:
         "樂觀 (90%)": np.percentile(paths, 90, axis=0),
     }).set_index("投資年數")
 
-    sim_df = pd.DataFrame({"投資年數": years_arr, "策略複利": strat_vals, "基準複利": bench_vals}).set_index("投資年數")
+    sim_df = pd.DataFrame({"投資年數": years_arr, "策略複利（稅後）": strat_vals, "基準複利（稅後）": bench_vals}).set_index("投資年數")
 
     with col_chart:
         st.line_chart(sim_df, height=230)
+        tax_diff = pre_vals[-1] - strat_vals[-1]
         st.caption(
-            f"等效年化稅後／通膨調整後：策略 {eff_strat_cagr:.2f}%、基準 {eff_bench_cagr:.2f}% "
-            f"（股息預扣稅年化估算拖累約 {annual_drag_pct:.2f}%）"
+            f"期末策略稅前 ${pre_vals[-1]:,.0f} vs 稅後 ${strat_vals[-1]:,.0f}（預扣稅拖累約 ${tax_diff:,.0f}｜年化 {annual_drag_pct:.2f}%）。"
         )
         st.line_chart(mc_df, height=230)
         st.caption("蒙地卡羅區間模擬（500 次對數報酬抽樣；僅供情境理解，非保證）")
@@ -692,7 +720,7 @@ with tab_cfg:
         cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
         st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
 
-# ==================== Tab 9: 方法與假設 ====================
+# ==================== Tab 9: 方法、假設與客戶保護 ====================
 with tab_method:
     st.subheader("方法論與假設揭露")
     wf_note = (
@@ -707,6 +735,15 @@ with tab_method:
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
         "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`（交易稽核總額已含滑價）；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
         f"- **驗證範圍：** {wf_note}"
+    )
+
+    st.divider()
+    st.subheader("客戶保護與系統邊界聲明")
+    st.markdown(
+        "- **風險與適合度前置：** 進入系統後先引導 4 題風險評估並標註「適合誰／不適合誰」，降低誤用風險。\n"
+        "- **成本與不利結果透明揭露：** 公開交易成本（含滑價）、樣本外表現、拆解分析與同波動度基準對照，不隱藏弱勢區間。\n"
+        "- **防過度交易與二次確認：** 採用 `±5%` 再平衡門檻控制換手；模擬委託清單需勾選確認才可產生，且**不連線任何真實券商**。\n"
+        "- **資安與法規限制：** 本 Demo 不蒐集姓名、身分證字號或券商帳號密碼；尚未通過實務投顧／券商法規認證，僅供課程研究與展示，非投資建議。"
     )
 
 st.divider()
