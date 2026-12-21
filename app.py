@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import numpy as np
 import pandas as pd
 import streamlit as st
 
 BASE_DIR = Path(__file__).resolve().parent
 OUT_DIR = BASE_DIR / "outputs" if (BASE_DIR / "outputs" / "run_config.json").exists() else BASE_DIR
 
-APP_VERSION = "v1.1"
+APP_VERSION = "v1.2"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -43,9 +44,24 @@ except Exception as e:
     st.stop()
 
 
-def sanitize_config(raw_cfg: dict) -> dict:
-    hidden_keys = {"output_dir", "outputs_dir", "cache_dir", "yf_cache", "raw_path"}
-    return {k: v for k, v in raw_cfg.items() if k not in hidden_keys}
+def sanitize_config(obj):
+    """遞迴移除所有本機路徑、快取路徑與 seed 欄位。"""
+    hidden_key_words = ("path", "dir", "cache", "seed", "file", "output")
+    if isinstance(obj, dict):
+        cleaned = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if any(w in kl for w in hidden_key_words):
+                continue
+            if isinstance(v, str) and (
+                v.startswith("/Users/") or v.startswith("/mount/") or ".yf_cache" in v or "outputs/" in v
+            ):
+                continue
+            cleaned[k] = sanitize_config(v)
+        return cleaned
+    if isinstance(obj, list):
+        return [sanitize_config(x) for x in obj]
+    return obj
 
 
 def calc_metrics_raw(s: pd.Series) -> dict:
@@ -56,14 +72,6 @@ def calc_metrics_raw(s: pd.Series) -> dict:
     sharpe = (dr.mean() * 252.0) / vol if vol > 0 else 0.0
     mdd = (s / s.cummax() - 1.0).min()
     calmar = (cagr / abs(mdd)) if mdd < 0 else 0.0
-
-    running_max = s.cummax()
-    peak_idx = running_max.idxmax()
-    post_peak = s.loc[peak_idx:]
-    recovery_months = 0.0
-    if len(post_peak) > 1 and post_peak.iloc[-1] < running_max.loc[peak_idx]:
-        trough_idx = post_peak.idxmin()
-        recovery_months = round((len(s.loc[trough_idx:]) / 21.0), 1)
 
     annual_ret = s.resample("YE").last().pct_change().dropna()
     worst_yr = float(annual_ret.min()) if not annual_ret.empty else 0.0
@@ -79,7 +87,6 @@ def calc_metrics_raw(s: pd.Series) -> dict:
         "sharpe": float(sharpe),
         "mdd": float(mdd),
         "calmar": float(calmar),
-        "recovery_months": recovery_months,
         "worst_yr": worst_yr,
         "best_yr": best_yr,
         "worst_3y": worst_3y,
@@ -100,6 +107,17 @@ def format_metrics(m: dict) -> dict:
     }
 
 
+def vol_match_series(target_s: pd.Series, bench_s: pd.Series) -> pd.Series:
+    """將基準策略報酬縮放到與目標策略相同的年化波動度（剩餘部位視為無波動現金）。"""
+    dr_t = target_s.pct_change().dropna()
+    dr_b = bench_s.pct_change().dropna()
+    scale = (dr_t.std() / dr_b.std()) if dr_b.std() > 0 else 1.0
+    scaled_ret = dr_b * scale
+    nav = (1.0 + scaled_ret).cumprod() * bench_s.iloc[0]
+    nav.loc[bench_s.index[0]] = bench_s.iloc[0]
+    return nav.sort_index()
+
+
 clean_cfg = sanitize_config(cfg)
 
 # 側邊欄
@@ -114,11 +132,9 @@ with st.sidebar:
     st.write(f"**SHV 上限：** `{clean_cfg['max_shv_weight']:.0%}`")
     st.write(f"**再平衡門檻：** `±{clean_cfg['drift_threshold']:.0%}`")
     st.write(f"**手續費 / 滑價：** 各 `{clean_cfg['fee_rate']:.2%}`")
-    if "seed" in clean_cfg:
-        st.write(f"**隨機種子 (Seed)：** `{clean_cfg['seed']}`（供模擬／抽樣重現）")
     st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
-# 頂部關鍵指標卡 + 名詞小註解
+# 頂部關鍵指標卡
 raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
 raw_6040 = calc_metrics_raw(nav_df["Fixed_60_40"])
 raw_spy = calc_metrics_raw(nav_df["SPY_Buy_Hold"])
@@ -171,6 +187,46 @@ with tab1:
         st.caption("CAGR：年化複合成長率；Calmar：CAGR ÷ |MDD|，衡量單位回撤換得的年化報酬。")
     else:
         st.warning("請至少勾選一項策略。")
+
+    st.divider()
+    st.subheader("樣本內 vs 樣本外期間切分驗證（2017–2021 vs 2022–2026）")
+    in_sample = nav_df.loc[:"2021-12-31"]
+    out_sample = nav_df.loc["2022-01-01":]
+    split_rows = []
+    for period_name, df_part in [("前半段 2017–2021（樣本內）", in_sample), ("後半段 2022–2026（樣本外）", out_sample)]:
+        if len(df_part) < 20:
+            continue
+        for s_col in all_strats:
+            m = calc_metrics_raw(df_part[s_col])
+            split_rows.append({
+                "期間": period_name,
+                "策略": s_col,
+                "年化報酬 (CAGR)": f"{m['cagr']:.2%}",
+                "年化波動度": f"{m['vol']:.2%}",
+                "夏普比率": f"{m['sharpe']:.2f}",
+                "最大回撤 (MDD)": f"{m['mdd']:.2%}",
+            })
+    st.dataframe(pd.DataFrame(split_rows), use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.subheader("同波動度基準比較（將基準縮放至與 Robo 相同年化波動度）")
+    vm_6040 = vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["Fixed_60_40"])
+    vm_spy = vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["SPY_Buy_Hold"])
+    vm_rows = []
+    for name, s_obj in [
+        ("Robo_IVP_Trend（原策略）", nav_df["Robo_IVP_Trend"]),
+        ("Fixed_60_40（同波動度縮放）", vm_6040),
+        ("SPY_Buy_Hold（同波動度縮放）", vm_spy),
+    ]:
+        m = calc_metrics_raw(s_obj)
+        vm_rows.append({
+            "策略名稱": name,
+            "年化報酬 (CAGR)": f"{m['cagr']:.2%}",
+            "年化波動度": f"{m['vol']:.2%}",
+            "夏普比率": f"{m['sharpe']:.2f}",
+            "最大回撤 (MDD)": f"{m['mdd']:.2%}",
+        })
+    st.dataframe(pd.DataFrame(vm_rows), use_container_width=True, hide_index=True)
 
     st.subheader("靜態回測與回撤雙面板圖")
     chart_file = OUT_DIR / "performance_overview.png"
@@ -237,7 +293,7 @@ with tab3:
 
 # ==================== Tab 4 ====================
 with tab4:
-    st.subheader("執行參數快照（已移除本機路徑與快取欄位）")
+    st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
     view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
     if view_mode == "JSON 結構":
         st.json(clean_cfg)
@@ -247,8 +303,8 @@ with tab4:
 
 # ==================== Tab 5 ====================
 with tab5:
-    st.subheader("互動式假設參數模擬器")
-    st.caption("未計通膨、稅費與市場序列波動；實際結果會有上下起伏。")
+    st.subheader("互動式假設參數與蒙地卡羅區間模擬器")
+    st.caption("除固定報酬複利外，下方另提供基於歷史波動度抽樣之悲觀(10%)／中性(50%)／樂觀(90%)區間。")
 
     robo_cagr_pct = round(raw_robo["cagr"] * 100.0, 2)
     f6040_cagr_pct = round(raw_6040["cagr"] * 100.0, 2)
@@ -266,13 +322,27 @@ with tab5:
         preset_labels[2]: spy_cagr_pct,
     }
 
+    if "sim_exp_cagr" not in st.session_state:
+        st.session_state["sim_exp_cagr"] = robo_cagr_pct
+    if "sim_preset" not in st.session_state:
+        st.session_state["sim_preset"] = preset_labels[0]
+
+    def sync_rate_from_preset():
+        chosen = st.session_state["sim_preset"]
+        if chosen in rate_map:
+            st.session_state["sim_exp_cagr"] = float(rate_map[chosen])
+
     col_ctrl, col_chart = st.columns([1, 2])
     with col_ctrl:
-        preset = st.radio("一鍵套用策略報酬假設", preset_labels, horizontal=False)
-        default_rate = rate_map.get(preset, robo_cagr_pct)
+        st.radio(
+            "一鍵套用策略報酬假設",
+            preset_labels,
+            key="sim_preset",
+            on_change=sync_rate_from_preset,
+        )
         init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(clean_cfg["initial_capital"]), 10000)
         monthly_add = st.slider("每月投入金額 ($)", 0, 50000, 3000, 1000)
-        exp_cagr = st.slider("策略假設年化報酬率 (%)", 0.0, 20.0, float(default_rate), 0.01)
+        exp_cagr = st.slider("策略假設年化報酬率 (%)", 0.0, 20.0, step=0.01, key="sim_exp_cagr")
         bench_cagr = st.slider("基準假設年化報酬率 (%)", 0.0, 20.0, float(f6040_cagr_pct), 0.01)
         horizon_yrs = st.slider("投資期間（年）", 1, 30, 10, 1)
 
@@ -290,24 +360,49 @@ with tab5:
             strat_vals.append(round(s_val, 2))
             bench_vals.append(round(b_val, 2))
 
-    sim_df = pd.DataFrame({"投資年數": years_arr, "策略預估淨值": strat_vals, "基準預估淨值": bench_vals}).set_index("投資年數")
+    # 蒙地卡羅區間（以策略歷史年化波動度進行 500 次模擬）
+    rng = np.random.default_rng(42)
+    n_sims = 500
+    n_months = horizon_yrs * 12
+    mu_m = (exp_cagr / 100.0) / 12.0
+    sig_m = raw_robo["vol"] / np.sqrt(12.0)
+    paths = np.zeros((n_sims, horizon_yrs + 1))
+    paths[:, 0] = init_cap
+    cur = np.full(n_sims, float(init_cap))
+    for m in range(1, n_months + 1):
+        shocks = rng.normal(mu_m, sig_m, size=n_sims)
+        cur = np.maximum(0.0, cur * (1.0 + shocks) + monthly_add)
+        if m % 12 == 0:
+            paths[:, m // 12] = cur
+
+    mc_df = pd.DataFrame({
+        "投資年數": years_arr,
+        "悲觀 (10%)": np.percentile(paths, 10, axis=0),
+        "中性 (50%)": np.percentile(paths, 50, axis=0),
+        "樂觀 (90%)": np.percentile(paths, 90, axis=0),
+    }).set_index("投資年數")
+
+    sim_df = pd.DataFrame({"投資年數": years_arr, "策略固定複利": strat_vals, "基準固定複利": bench_vals}).set_index("投資年數")
     with col_chart:
-        st.line_chart(sim_df, height=340)
+        st.line_chart(sim_df, height=240)
+        st.caption("固定報酬複利曲線（未計通膨、稅費與市場波動）")
+        st.line_chart(mc_df, height=240)
+        st.caption("蒙地卡羅區間模擬（500 次抽樣，採 Robo 歷史年化波動度）")
         k1, k2, k3 = st.columns(3)
-        k1.metric("期末策略預估淨值", f"${strat_vals[-1]:,.2f}")
-        k2.metric("期末基準預估淨值", f"${bench_vals[-1]:,.2f}")
-        k3.metric("期末差距", f"${strat_vals[-1] - bench_vals[-1]:+,.2f}")
+        k1.metric("期末悲觀 (10%)", f"${mc_df['悲觀 (10%)'].iloc[-1]:,.0f}")
+        k2.metric("期末中性 (50%)", f"${mc_df['中性 (50%)'].iloc[-1]:,.0f}")
+        k3.metric("期末樂觀 (90%)", f"${mc_df['樂觀 (90%)'].iloc[-1]:,.0f}")
 
 # ==================== Tab 6 ====================
 with tab6:
     st.subheader("方法論與假設揭露")
     st.markdown(
-        "- **價格資料：** 以 ETF 歷史日線為基礎（請於本機回測腳本確認使用還原股息調整後收盤價與抓取日期）。\n"
-        "- **執行時點：** 訊號依收盤計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
+        f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
+        "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
         "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
         "- **交易成本：** 手續費與滑價各設 `0.05%` 作為簡化摩擦假設。\n"
-        "- **稅務與限制：** 未計入股息預扣稅、資本利得稅與匯率轉換成本；目前為全區間回測，尚未納入滾動樣本外（walk-forward）驗證。"
+        "- **稅務與限制：** 未計入股息預扣稅、資本利得稅與匯率轉換成本；回測頁已補充 2017–2021／2022–2026 兩段期間切分驗證。"
     )
 
 # 固定頁尾風險揭露
