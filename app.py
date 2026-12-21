@@ -19,7 +19,7 @@ def resolve_data_dir() -> Path:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v1.4"
+APP_VERSION = "v1.5"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -43,8 +43,16 @@ def load_artifacts(data_dir_str: str):
     stress_df = pd.read_csv(data_dir / "stress_periods.csv")
     sens_df = pd.read_csv(data_dir / "sensitivity_grid.csv")
 
-    ablation_df = pd.read_csv(data_dir / "ablation_summary.csv") if (data_dir / "ablation_summary.csv").exists() else None
-    oos_df = pd.read_csv(data_dir / "oos_split.csv") if (data_dir / "oos_split.csv").exists() else None
+    ablation_df = (
+        pd.read_csv(data_dir / "ablation_summary.csv")
+        if (data_dir / "ablation_summary.csv").exists()
+        else None
+    )
+    oos_df = (
+        pd.read_csv(data_dir / "oos_split.csv")
+        if (data_dir / "oos_split.csv").exists()
+        else None
+    )
     weights_df = (
         pd.read_csv(data_dir / "weights_history.csv", index_col=0, parse_dates=True)
         if (data_dir / "weights_history.csv").exists()
@@ -75,6 +83,8 @@ except Exception as e:
     st.error(f"讀取檔案失敗，請確認必要資料檔已上傳至 GitHub 根目錄或 outputs/。錯誤訊息：{e}")
     st.stop()
 
+has_walk_forward = wf_summary_df is not None and not wf_summary_df.empty
+
 
 def sanitize_config(obj):
     hidden_key_words = ("path", "dir", "cache", "seed", "file", "output")
@@ -95,6 +105,23 @@ def sanitize_config(obj):
     return obj
 
 
+def calc_recovery_months(s: pd.Series) -> tuple[float | None, str]:
+    """計算最大回撤從谷底回到前高的月數（近似 21 交易日/月）。"""
+    running_max = s.cummax()
+    dd = s / running_max - 1.0
+    trough_date = dd.idxmin()
+    peak_before_trough = running_max.loc[trough_date]
+
+    post_trough = s.loc[trough_date:]
+    recovered = post_trough[post_trough >= peak_before_trough]
+    if not recovered.empty:
+        rec_date = recovered.index[0]
+        days = (rec_date - trough_date).days
+        months = round(days / 30.4375, 1)
+        return months, f"{months:.1f} 個月"
+    return None, "未完全修復"
+
+
 def calc_metrics_raw(s: pd.Series) -> dict:
     dr = s.pct_change().dropna()
     yrs = max(len(s) / 252.0, 1e-6)
@@ -103,6 +130,7 @@ def calc_metrics_raw(s: pd.Series) -> dict:
     sharpe = (dr.mean() * 252.0) / vol if vol > 0 else 0.0
     mdd = (s / s.cummax() - 1.0).min()
     calmar = (cagr / abs(mdd)) if mdd < 0 else 0.0
+    rec_num, rec_text = calc_recovery_months(s)
 
     annual_ret = s.resample("YE").last().pct_change().dropna()
     worst_yr = float(annual_ret.min()) if not annual_ret.empty else 0.0
@@ -118,6 +146,8 @@ def calc_metrics_raw(s: pd.Series) -> dict:
         "sharpe": float(sharpe),
         "mdd": float(mdd),
         "calmar": float(calmar),
+        "recovery_months": rec_num,
+        "recovery_text": rec_text,
         "worst_yr": worst_yr,
         "best_yr": best_yr,
         "worst_3y": worst_3y,
@@ -131,6 +161,7 @@ def format_metrics(m: dict) -> dict:
         "年化波動度": f"{m['vol']:.2%}",
         "夏普比率": f"{m['sharpe']:.2f}",
         "最大回撤 (MDD)": f"{m['mdd']:.2%}",
+        "MDD 修復時間": m["recovery_text"],
         "Calmar 比率": f"{m['calmar']:.2f}",
         "最差單年": f"{m['worst_yr']:.2%}",
         "最佳單年": f"{m['best_yr']:.2%}",
@@ -167,11 +198,20 @@ raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
 raw_6040 = calc_metrics_raw(nav_df["Fixed_60_40"])
 raw_spy = calc_metrics_raw(nav_df["SPY_Buy_Hold"])
 
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}", help="回測期間結束時的帳戶總淨值")
 c2.metric("夏普比率", f"{raw_robo['sharpe']:.2f}", help="每承擔 1 單位總波動所換得的超額報酬，越高越穩")
 c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌到谷底的最大跌幅，越接近 0% 代表跌幅越淺")
-c4.metric("總交易筆數", f"{len(trades_df)} 筆", help="回測期間實際執行的買賣成交紀錄總數")
+c4.metric("MDD 修復時間", raw_robo["recovery_text"], help="最大回撤谷底回到前高所需的時間")
+c5.metric("總交易筆數", f"{len(trades_df)} 筆", help="回測期間實際執行的買賣成交紀錄總數")
+
+# 簡潔結論段落（無藍底框，直接說明定位與取捨）
+st.markdown(
+    "**研究結論與定位：** 本策略在目前樣本區間內**並未在同波動度縮放後擊敗 60/40 或 SPY**，"
+    "拆解表也顯示部分簡化變體（如無再平衡門檻或單一均線濾網）在特定指標上更高。"
+    "保留完整規則（IVP、120 日均線、SHV 30% 上限、±5% 門檻）的理由在於**控管單一零件失效、避免過度集中與降低頻繁換手摩擦**，"
+    "較適合重視規則紀律與風險邊界的研究對照，而非追求單一歷史區間報酬最大化。"
+)
 
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "回測績效與曲線",
@@ -211,7 +251,7 @@ with tab1:
             row.update(format_metrics(calc_metrics_raw(sub_nav[name])))
             comp_rows.append(row)
         st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
-        st.caption("CAGR：年化複合成長率；Calmar：CAGR ÷ |MDD|，衡量單位回撤換得的年化報酬。")
+        st.caption("CAGR：年化複合成長率；Calmar：CAGR ÷ |MDD|；修復時間以谷底回到前高之日曆天數換算。")
     else:
         st.warning("請至少勾選一項策略。")
 
@@ -222,14 +262,14 @@ with tab1:
         st.area_chart(w_plot, height=300)
 
     st.divider()
-    st.subheader("樣本內 vs 樣本外期間切分驗證（2017–2021 vs 2022–2026）")
+    st.subheader("樣本內 vs 樣本外期間切分驗證（單一切分點：2017–2021 vs 2022–2026）")
     if oos_df is not None and not oos_df.empty:
         st.dataframe(oos_df, use_container_width=True, hide_index=True)
     else:
         split_rows = []
         for period_name, df_part in [
-            ("2017–2021 (樣本內)", nav_df.loc[:"2021-12-31"]),
-            ("2022–2026 (樣本外)", nav_df.loc["2022-01-01":]),
+            ("2017–2021 (前半段)", nav_df.loc[:"2021-12-31"]),
+            ("2022–2026 (後半段)", nav_df.loc["2022-01-01":]),
         ]:
             if len(df_part) < 20:
                 continue
@@ -245,9 +285,9 @@ with tab1:
                 })
         st.dataframe(pd.DataFrame(split_rows), use_container_width=True, hide_index=True)
 
-    if wf_summary_df is not None and not wf_summary_df.empty:
+    if has_walk_forward:
         st.divider()
-        st.subheader("滾動 Walk-Forward 驗證（2 年訓練 / 1 年測試）")
+        st.subheader("滾動 Walk-Forward 驗證")
         st.dataframe(wf_summary_df, use_container_width=True, hide_index=True)
         if wf_nav_df is not None and not wf_nav_df.empty:
             joined_wf = nav_df[["Robo_IVP_Trend", "Fixed_60_40"]].join(wf_nav_df, how="inner")
@@ -272,10 +312,11 @@ with tab1:
             "最大回撤 (MDD)": f"{m['mdd']:.2%}",
         })
     st.dataframe(pd.DataFrame(vm_rows), use_container_width=True, hide_index=True)
+    st.caption("解讀提示：在波動度縮放假設下，基準配置仍展現較高報酬與夏普；本策略優勢不在超額風險調整報酬，而在結構化風控與上限約束。")
 
-    st.subheader("靜態回測與回撤雙面板圖")
     chart_file = DATA_DIR / "performance_overview.png"
     if chart_file.exists():
+        st.subheader("靜態回測與回撤雙面板圖")
         st.image(str(chart_file), use_container_width=True)
 
 with tab2:
@@ -311,6 +352,10 @@ with tab2:
         st.divider()
         st.subheader("策略拆解分析（Ablation Study）")
         st.dataframe(ablation_df, use_container_width=True, hide_index=True)
+        st.caption(
+            "拆解判讀：部分簡化組合在歷史樣本內報酬或夏普高於完整策略，顯示現行規則並非『越疊越強』；"
+            "若要保留完整策略，需在報告中說明防集中度、防單一訊號失靈與實務換手成本的權衡。"
+        )
 
 with tab3:
     st.subheader("交易紀錄查詢與稽核（Trades Audit）")
@@ -437,13 +482,18 @@ with tab5:
 
 with tab6:
     st.subheader("方法論與假設揭露")
+    wf_note = (
+        "已載入滾動 Walk-Forward 輸出表並於回測分頁呈現。"
+        if has_walk_forward
+        else "目前僅提供單一切分點（2017–2021 vs 2022–2026）對照，尚未納入滾動 Walk-Forward 驗證輸出。"
+    )
     st.markdown(
         f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
         "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
         "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
         "- **交易成本：** 手續費與滑價各設 `0.05%` 作為簡化摩擦假設。\n"
-        "- **稅務與限制：** 未計入股息預扣稅、資本利得稅與匯率轉換成本；回測頁已補充樣本內／樣本外切分與 2 年訓練／1 年測試滾動 Walk-Forward 驗證。"
+        f"- **稅務與限制：** 未計入股息預扣稅、資本利得稅與匯率轉換成本；{wf_note}"
     )
 
 st.divider()
