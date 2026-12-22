@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.0"
+APP_VERSION = "v3.1-stable"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -183,40 +183,46 @@ def load_artifacts() -> dict:
     paths = {name: find_file(name) for name in optional_names}
     status = {name: (p is not None) for name, p in paths.items()}
 
+    nav_df = pd.read_csv(nav_path, index_col=0, parse_dates=True).sort_index()
+    weights_df = (
+        pd.read_csv(paths["weights_history.csv"], index_col=0, parse_dates=True).sort_index()
+        if paths["weights_history.csv"]
+        else None
+    )
+    wf_nav_df = (
+        pd.read_csv(paths["walk_forward_nav.csv"], index_col=0, parse_dates=True).sort_index()
+        if paths["walk_forward_nav.csv"]
+        else None
+    )
+    asset_ret_df = (
+        pd.read_csv(paths["asset_returns.csv"], index_col=0, parse_dates=True).sort_index()
+        if paths["asset_returns.csv"]
+        else None
+    )
+    ml_overlay_df = (
+        pd.read_csv(paths["ml_regime_overlay.csv"], index_col=0, parse_dates=True).sort_index()
+        if paths["ml_regime_overlay.csv"]
+        else None
+    )
+
     return {
         "cfg": cfg,
-        "nav_df": pd.read_csv(nav_path, index_col=0, parse_dates=True),
+        "nav_df": nav_df,
         "trades_df": pd.read_csv(trades_path),
         "fixed_trades_df": pd.read_csv(fixed_trades_path),
         "stress_df": pd.read_csv(stress_path),
         "sens_df": pd.read_csv(sens_path),
         "ablation_df": pd.read_csv(paths["ablation_summary.csv"]) if paths["ablation_summary.csv"] else None,
         "oos_df": pd.read_csv(paths["oos_split.csv"]) if paths["oos_split.csv"] else None,
-        "weights_df": (
-            pd.read_csv(paths["weights_history.csv"], index_col=0, parse_dates=True)
-            if paths["weights_history.csv"]
-            else None
-        ),
+        "weights_df": weights_df,
         "wf_summary_df": (
             pd.read_csv(paths["walk_forward_summary.csv"])
             if paths["walk_forward_summary.csv"]
             else None
         ),
-        "wf_nav_df": (
-            pd.read_csv(paths["walk_forward_nav.csv"], index_col=0, parse_dates=True)
-            if paths["walk_forward_nav.csv"]
-            else None
-        ),
-        "asset_ret_df": (
-            pd.read_csv(paths["asset_returns.csv"], index_col=0, parse_dates=True)
-            if paths["asset_returns.csv"]
-            else None
-        ),
-        "ml_overlay_df": (
-            pd.read_csv(paths["ml_regime_overlay.csv"], index_col=0, parse_dates=True)
-            if paths["ml_regime_overlay.csv"]
-            else None
-        ),
+        "wf_nav_df": wf_nav_df,
+        "asset_ret_df": asset_ret_df,
+        "ml_overlay_df": ml_overlay_df,
         "file_status": status,
     }
 
@@ -242,6 +248,12 @@ asset_ret_df = artifacts["asset_ret_df"]
 ml_overlay_df = artifacts["ml_overlay_df"]
 file_status = artifacts["file_status"]
 
+required_nav_cols = ["Robo_IVP_Trend", "Fixed_60_40", "SPY_Buy_Hold"]
+missing_nav_cols = [c for c in required_nav_cols if c not in nav_df.columns]
+if missing_nav_cols:
+    st.error(f"nav_comparison.csv 缺少必要欄位：{', '.join(missing_nav_cols)}")
+    st.stop()
+
 has_walk_forward = wf_summary_df is not None and not wf_summary_df.empty
 has_ml_overlay = ml_overlay_df is not None and not ml_overlay_df.empty
 
@@ -266,6 +278,9 @@ def sanitize_config(obj):
 
 
 def calc_recovery_months(s: pd.Series) -> tuple[float | None, str]:
+    s = s.dropna()
+    if len(s) < 2:
+        return None, "資料不足"
     running_max = s.cummax()
     dd = s / running_max - 1.0
     trough_date = dd.idxmin()
@@ -283,29 +298,47 @@ def calc_recovery_months(s: pd.Series) -> tuple[float | None, str]:
 
 def calc_metrics_raw(s: pd.Series) -> dict:
     s = s.dropna()
+    if len(s) < 2:
+        return {
+            "final": float(s.iloc[-1]) if len(s) == 1 else 0.0,
+            "cagr": 0.0,
+            "vol": 0.0,
+            "sharpe": 0.0,
+            "mdd": 0.0,
+            "calmar": 0.0,
+            "recovery_months": None,
+            "recovery_text": "資料不足",
+            "worst_yr": 0.0,
+            "best_yr": 0.0,
+            "worst_3y": 0.0,
+        }
     dr = s.pct_change().dropna()
-    yrs = max(len(s) / 252.0, 1e-6)
-    cagr = (s.iloc[-1] / s.iloc[0]) ** (1.0 / yrs) - 1.0
-    vol = dr.std() * (252.0 ** 0.5)
-    sharpe = (dr.mean() * 252.0) / vol if vol > 0 else 0.0
-    mdd = (s / s.cummax() - 1.0).min()
-    calmar = (cagr / abs(mdd)) if mdd < 0 else 0.0
+    cal_yrs = (s.index[-1] - s.index[0]).days / 365.25
+    yrs = cal_yrs if cal_yrs > 0.05 else max(len(s) / 252.0, 1e-6)
+    base = float(s.iloc[0])
+    final = float(s.iloc[-1])
+    cagr = (final / base) ** (1.0 / yrs) - 1.0 if base > 0 else 0.0
+    vol = float(dr.std() * (252.0 ** 0.5)) if len(dr) > 1 else 0.0
+    sharpe = float((dr.mean() * 252.0) / vol) if vol > 0 else 0.0
+    mdd = float((s / s.cummax() - 1.0).min())
+    calmar = float(cagr / abs(mdd)) if mdd < 0 else 0.0
     rec_num, rec_text = calc_recovery_months(s)
 
     annual_ret = s.resample("YE").last().pct_change().dropna()
     worst_yr = float(annual_ret.min()) if not annual_ret.empty else 0.0
     best_yr = float(annual_ret.max()) if not annual_ret.empty else 0.0
 
-    roll_3y = (s / s.shift(252 * 3) - 1.0).dropna()
+    monthly_s = s.resample("ME").last().dropna()
+    roll_3y = (monthly_s / monthly_s.shift(36) - 1.0).dropna()
     worst_3y = float(roll_3y.min()) if not roll_3y.empty else 0.0
 
     return {
-        "final": float(s.iloc[-1]),
+        "final": final,
         "cagr": float(cagr),
-        "vol": float(vol),
-        "sharpe": float(sharpe),
-        "mdd": float(mdd),
-        "calmar": float(calmar),
+        "vol": vol,
+        "sharpe": sharpe,
+        "mdd": mdd,
+        "calmar": calmar,
         "recovery_months": rec_num,
         "recovery_text": rec_text,
         "worst_yr": worst_yr,
@@ -330,12 +363,17 @@ def format_metrics(m: dict) -> dict:
 
 
 def vol_match_series(target_s: pd.Series, bench_s: pd.Series) -> pd.Series:
-    dr_t = target_s.pct_change().dropna()
-    dr_b = bench_s.pct_change().dropna()
+    target_s = target_s.dropna()
+    bench_s = bench_s.dropna()
+    aligned = pd.DataFrame({"t": target_s, "b": bench_s}).dropna()
+    if len(aligned) < 2:
+        return bench_s
+    dr_t = aligned["t"].pct_change().dropna()
+    dr_b = aligned["b"].pct_change().dropna()
     scale = (dr_t.std() / dr_b.std()) if dr_b.std() > 0 else 1.0
     scaled_ret = dr_b * scale
-    nav = (1.0 + scaled_ret).cumprod() * bench_s.iloc[0]
-    nav.loc[bench_s.index[0]] = bench_s.iloc[0]
+    nav = (1.0 + scaled_ret).cumprod() * float(aligned["b"].iloc[0])
+    nav.loc[aligned.index[0]] = float(aligned["b"].iloc[0])
     return nav.sort_index()
 
 
@@ -385,6 +423,12 @@ def clamp_date_range(start_d: date, end_d: date, min_d: date, max_d: date) -> tu
 
 def queue_custom_weights(w_list: list[int], toast_msg: str | None = None):
     st.session_state["pending_custom_weights"] = [int(x) for x in w_list]
+    if toast_msg:
+        st.toast(toast_msg)
+
+
+def queue_drift_weights(w_dict: dict[str, int], toast_msg: str | None = None):
+    st.session_state["pending_drift_weights"] = {k: int(v) for k, v in w_dict.items()}
     if toast_msg:
         st.toast(toast_msg)
 
@@ -465,6 +509,7 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
                 textposition="outside",
             )
         )
+    fig.add_hline(y=0, line_width=1, line_dash="dot", line_color="#64748B")
     fig.update_layout(
         barmode="group",
         height=320,
@@ -577,6 +622,8 @@ if "custom_snapshots" not in st.session_state:
     st.session_state["custom_snapshots"] = {}
 if "pending_custom_weights" not in st.session_state:
     st.session_state["pending_custom_weights"] = None
+if "pending_drift_weights" not in st.session_state:
+    st.session_state["pending_drift_weights"] = None
 
 active_profile = st.session_state["risk_profile"] or "穩健型"
 kyc_badge = f"KYC：{st.session_state['risk_profile']}" if st.session_state["risk_profile"] else "KYC：尚未完成（預設穩健）"
@@ -768,16 +815,37 @@ with tab_rec:
     st.subheader("再平衡偏離監控（Drift Monitor｜模擬現有持倉）")
     st.caption(f"當任一資產偏離目標權重達 **±{drift_thresh:.0f}%** 以上時，系統會建議執行再平衡以回復紀律。")
 
+    pending_drift = st.session_state.get("pending_drift_weights")
+    if pending_drift is not None:
+        for tkr, val in pending_drift.items():
+            st.session_state[f"drift_cur_{tkr}"] = int(val)
+        st.session_state["pending_drift_weights"] = None
+
     acct_val = st.number_input("目前帳戶總市值 (USD)", min_value=1000, max_value=10000000, value=100000, step=5000, key="drift_acct_val")
+
+    dr_b1, dr_b2 = st.columns(2)
+    sample_drift = {
+        "SPY": min(100, rec_w["SPY"] + 7),
+        "VXUS": rec_w["VXUS"],
+        "IEF": max(0, rec_w["IEF"] - 5),
+        "GLD": rec_w["GLD"],
+        "SHV": max(0, rec_w["SHV"] - 2),
+    }
+    if dr_b1.button("載入偏離示範（SPY +7%）", use_container_width=True):
+        queue_drift_weights(sample_drift, "已載入偏離示範")
+        st.rerun()
+    if dr_b2.button("一鍵對齊目標配置", use_container_width=True):
+        queue_drift_weights(rec_w, "已對齊目標配置")
+        st.rerun()
+
     d_cols = st.columns(5)
     cur_pcts = {}
-    default_drift_example = {"SPY": rec_w["SPY"] + 7, "VXUS": rec_w["VXUS"], "IEF": max(0, rec_w["IEF"] - 5), "GLD": rec_w["GLD"], "SHV": max(0, rec_w["SHV"] - 2)}
     for col_d, tkr in zip(d_cols, ["SPY", "VXUS", "IEF", "GLD", "SHV"]):
         cur_pcts[tkr] = col_d.number_input(
             f"{tkr} 目前 (%)",
             min_value=0,
             max_value=100,
-            value=int(default_drift_example[tkr]),
+            value=int(sample_drift[tkr]),
             step=1,
             key=f"drift_cur_{tkr}",
         )
@@ -786,8 +854,10 @@ with tab_rec:
     if cur_sum != 100:
         st.warning(f"目前持倉合計為 {cur_sum}%（請調整至 100% 以精確試算再平衡差額）。")
     else:
+        fee_slip_rate = float(clean_cfg.get("fee_rate", 0.0005)) + float(clean_cfg.get("slippage_rate", 0.0005))
         drift_rows = []
         need_rebal = False
+        est_rebal_cost = 0.0
         for tkr in ["SPY", "VXUS", "IEF", "GLD", "SHV"]:
             tgt = rec_w[tkr]
             cur = cur_pcts[tkr]
@@ -796,6 +866,7 @@ with tab_rec:
             flag = abs(diff_pct) >= drift_thresh
             if flag:
                 need_rebal = True
+                est_rebal_cost += abs(trade_usd) * fee_slip_rate
             action = "維持" if abs(diff_pct) < 0.5 else ("買進" if trade_usd > 0 else "賣出")
             drift_rows.append({
                 "標的": tkr,
@@ -804,13 +875,20 @@ with tab_rec:
                 "偏離幅度": f"{diff_pct:+.1f}%",
                 "觸發門檻": "是（建議調整）" if flag else "否",
                 "建議動作": action,
-                "預估調整金額 ($)": f"{trade_usd:+,.0f}",
+                "預估調整金額 ($)": round(trade_usd, 0),
             })
         if need_rebal:
-            st.warning(f"偵測到偏離超過 ±{drift_thresh:.0f}% 門檻，建議執行下列再平衡委託。")
+            st.warning(f"偵測到偏離超過 ±{drift_thresh:.0f}% 門檻，預估再平衡成本約 **${est_rebal_cost:,.2f}**。")
         else:
             st.success(f"所有資產偏離皆在 ±{drift_thresh:.0f}% 門檻內，目前**無需再平衡**，避免無謂交易成本。")
-        st.dataframe(pd.DataFrame(drift_rows), use_container_width=True, hide_index=True)
+        drift_df = pd.DataFrame(drift_rows)
+        st.dataframe(drift_df, use_container_width=True, hide_index=True)
+        st.download_button(
+            "下載再平衡建議單 CSV",
+            drift_df.to_csv(index=False).encode("utf-8-sig"),
+            file_name="rebalance_plan.csv",
+            mime="text/csv",
+        )
 
     with st.expander("模擬券商委託預覽（Dry-run Mock｜未連線真實券商）", expanded=False):
         st.caption("僅示範新資金投入時的配置金額與交易成本拆解；不會儲存憑證、也不會送出任何真實委託。")
@@ -1141,7 +1219,7 @@ with tab_sim:
 
     rng = np.random.default_rng(42)
     n_sims, n_months = 500, horizon_yrs * 12
-    mu_m = np.log1p(max(eff_strat_cagr, -99.0) / 100.0) / 12.0
+    mu_m = np.log1p(max(r_s, -0.99))
     sig_m = raw_robo["vol"] / np.sqrt(12.0)
     paths = np.zeros((n_sims, horizon_yrs + 1))
     paths[:, 0] = init_cap
@@ -1163,9 +1241,11 @@ with tab_sim:
 
     with col_chart:
         st.line_chart(sim_df, height=230)
+        contrib_total = float(init_cap) + float(monthly_add) * horizon_yrs * 12
         tax_diff = pre_vals[-1] - strat_vals[-1]
         st.caption(
-            f"期末策略稅前 ${pre_vals[-1]:,.0f} vs 稅後 ${strat_vals[-1]:,.0f}（預扣稅拖累約 ${tax_diff:,.0f}｜年化 {annual_drag_pct:.2f}%）。"
+            f"累計投入本金 ${contrib_total:,.0f}｜期末策略稅前 ${pre_vals[-1]:,.0f} vs 稅後 ${strat_vals[-1]:,.0f}"
+            f"（預扣稅拖累約 ${tax_diff:,.0f}｜年化 {annual_drag_pct:.2f}%）。"
         )
         st.line_chart(mc_df, height=230)
         st.caption("蒙地卡羅區間模擬（500 次對數報酬抽樣；僅供情境理解，非保證）")
@@ -1179,6 +1259,15 @@ with tab_sim:
             mc_df.reset_index().to_csv(index=False).encode("utf-8-sig"),
             file_name="monte_carlo_percentiles.csv",
             mime="text/csv",
+        )
+
+        med_final = float(mc_df["中性 (50%)"].iloc[-1])
+        p10_final = float(mc_df["悲觀 (10%)"].iloc[-1])
+        p90_final = float(mc_df["樂觀 (90%)"].iloc[-1])
+        spread_ratio = (p90_final - p10_final) / med_final if med_final > 0 else 0.0
+        st.markdown(
+            f"**規則式解讀：** {horizon_yrs} 年後悲觀（10%）至樂觀（90%）區間落差約為中位數的 {spread_ratio:.1%}；"
+            f"歷史回測波動度 {raw_robo['vol']:.2%}、MDD {raw_robo['mdd']:.2%}，實際結果仍受市場順序與稅務影響。"
         )
 
 # ==================== Tab 6: 自訂投資組合 ====================
@@ -1245,10 +1334,10 @@ with tab_custom:
         )
 
         m_a, m_b, m_c, m_d = st.columns(4)
-        m_a.metric("年化報酬 (CAGR)", f"{m_custom['cagr']:.2%}")
-        m_b.metric("年化波動度", f"{m_custom['vol']:.2%}")
-        m_c.metric("夏普比率", f"{m_custom['sharpe']:.2f}")
-        m_d.metric("最大回撤 (MDD)", f"{m_custom['mdd']:.2%}")
+        m_a.metric("年化報酬 (CAGR)", f"{m_custom['cagr']:.2%}", f"{(m_custom['cagr'] - raw_robo['cagr'])*100:+.2f}% vs Robo")
+        m_b.metric("年化波動度", f"{m_custom['vol']:.2%}", f"{(m_custom['vol'] - raw_robo['vol'])*100:+.2f}% vs Robo")
+        m_c.metric("夏普比率", f"{m_custom['sharpe']:.2f}", f"{m_custom['sharpe'] - raw_robo['sharpe']:+.2f} vs Robo")
+        m_d.metric("最大回撤 (MDD)", f"{m_custom['mdd']:.2%}", f"{(m_custom['mdd'] - raw_robo['mdd'])*100:+.2f}% vs Robo")
 
         s_col1, s_col2, s_col3, s_col4, s_col5 = st.columns(5)
         if s_col1.button("存為快照 A", use_container_width=True):
@@ -1331,11 +1420,37 @@ with tab_audit:
         f"- Fixed_60_40：期末淨值 ${raw_6040['final']:,.2f}｜CAGR {raw_6040['cagr']:.2%}｜波動度 {raw_6040['vol']:.2%}｜夏普 {raw_6040['sharpe']:.2f}｜MDD {raw_6040['mdd']:.2%}\n"
         f"- SPY_Buy_Hold：期末淨值 ${raw_spy['final']:,.2f}｜CAGR {raw_spy['cagr']:.2%}｜波動度 {raw_spy['vol']:.2%}｜夏普 {raw_spy['sharpe']:.2f}｜MDD {raw_spy['mdd']:.2%}\n"
     )
-    st.download_button(
+    report_json = json.dumps(
+        {
+            "version": APP_VERSION,
+            "data_cutoff": DATA_CUTOFF,
+            "risk_profile": st.session_state.get("risk_profile") or "穩健型（預設）",
+            "dry_run_receipt": rcp,
+            "config": clean_cfg,
+            "metrics": {
+                "Robo_IVP_Trend": raw_robo,
+                "Fixed_60_40": raw_6040,
+                "SPY_Buy_Hold": raw_spy,
+            },
+        },
+        ensure_ascii=False,
+        indent=2,
+        default=str,
+    )
+    ex1, ex2 = st.columns(2)
+    ex1.download_button(
         "下載簡報與報告摘要包 (Markdown)",
         report_md.encode("utf-8"),
         file_name="robo_advisor_summary.md",
         mime="text/markdown",
+        use_container_width=True,
+    )
+    ex2.download_button(
+        "下載參數與績效快照 (JSON)",
+        report_json.encode("utf-8"),
+        file_name="robo_advisor_snapshot.json",
+        mime="application/json",
+        use_container_width=True,
     )
 
     with st.expander("交易紀錄稽核（Trades Audit）", expanded=False):
