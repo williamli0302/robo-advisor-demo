@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 import json
 from pathlib import Path
+import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -36,7 +37,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.7-charts-locked"
+APP_VERSION = "v3.8-altair-locked"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -73,6 +74,7 @@ ASSET_COLORS = {
     "IEF": "#0D9488",
     "GLD": "#D97706",
     "SHV": "#64748B",
+    "現金／其他": "#94A3B8",
 }
 
 PLOTLY_CONFIG = {
@@ -556,39 +558,46 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
     annual = yr_ends.pct_change().dropna(how="all") * 100.0
     idx_labels = ["2026 (至11月底)" if ts.year == 2026 else str(ts.year) for ts in annual.index]
     annual.index = idx_labels
-    if not HAS_PLOTLY or go is None:
-        st.bar_chart(annual.rename(columns=label_map), height=300)
+
+    long_rows = []
+    for yr_lbl, row in annual.iterrows():
+        for col in annual.columns:
+            val = row[col]
+            if pd.notna(val):
+                long_rows.append({
+                    "year": yr_lbl,
+                    "strategy": label_map.get(col, col),
+                    "return_pct": float(val),
+                })
+    long_df = pd.DataFrame(long_rows)
+    if long_df.empty:
         return
-    palette = {
-        "Robo_IVP_Trend": "#1D4ED8",
-        "Fixed_60_40": "#0D9488",
-        "SPY_Buy_Hold": "#D97706",
-        "Robo_ML_Regime": "#7C3AED",
-    }
-    fig = go.Figure()
-    for col in annual.columns:
-        fig.add_trace(
-            go.Bar(
-                x=annual.index,
-                y=annual[col],
-                name=label_map.get(col, col),
-                marker_color=palette.get(col),
-                text=[f"{v:+.2f}%" if lbl.startswith("2026") else f"{v:+.1f}%" for lbl, v in zip(annual.index, annual[col])],
-                textposition="outside",
-            )
-        )
-    fig.add_hline(y=0, line_width=1, line_dash="dot", line_color="#64748B")
-    fig.update_layout(
-        barmode="group",
-        height=320,
-        margin=dict(l=12, r=12, t=24, b=12),
-        xaxis=dict(fixedrange=True),
-        yaxis=dict(title="年度報酬 (%)", fixedrange=True),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="#FFFFFF",
+
+    y_min = min(-25.0, float(np.floor(long_df["return_pct"].min() / 5.0) * 5.0))
+    y_max = max(45.0, float(np.ceil(long_df["return_pct"].max() / 5.0) * 5.0))
+
+    color_domain = [label_map.get(k, k) for k in ["Robo_IVP_Trend", "Fixed_60_40", "SPY_Buy_Hold", "Robo_ML_Regime"]]
+    color_range = ["#1D4ED8", "#0D9488", "#D97706", "#7C3AED"]
+
+    base = alt.Chart(long_df).encode(
+        x=alt.X("year:O", title="年度", sort=idx_labels),
+        y=alt.Y("return_pct:Q", title="報酬 (%)", scale=alt.Scale(domain=[y_min, y_max])),
+        color=alt.Color(
+            "strategy:N",
+            title="策略",
+            scale=alt.Scale(domain=color_domain, range=color_range),
+        ),
+        xOffset="strategy:N",
+        tooltip=[
+            alt.Tooltip("year:O", title="年度"),
+            alt.Tooltip("strategy:N", title="策略"),
+            alt.Tooltip("return_pct:Q", title="報酬 (%)", format="+.2f"),
+        ],
     )
-    st.plotly_chart(fig, use_container_width=True, config=LOCKED_PLOTLY_CONFIG)
+    bars = base.mark_bar()
+    zero_line = alt.Chart(pd.DataFrame({"y": [0.0]})).mark_rule(strokeDash=[3, 3], color="#64748B").encode(y="y:Q")
+    chart = (bars + zero_line).properties(height=320)
+    st.altair_chart(chart, use_container_width=True)
 
 
 def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
@@ -664,79 +673,93 @@ def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
     st.plotly_chart(fig, use_container_width=True, config=LOCKED_PLOTLY_CONFIG)
 
 
-def render_plotly_weights(w_df: pd.DataFrame):
+def render_weights_stacked_altair(w_df: pd.DataFrame):
     if w_df is None or w_df.empty:
         st.info("無權重資料可供繪製。")
         return
 
-    w_df = w_df.copy().fillna(0.0).clip(lower=0.0)
-    if float(w_df.max().max()) <= 1.5:
-        w_df = w_df * 100.0
+    w_clean = w_df.copy().fillna(0.0).clip(lower=0.0)
+    if float(w_clean.max().max()) <= 1.5:
+        w_clean = w_clean * 100.0
 
-    if "SHV" not in w_df.columns:
-        row_sums = w_df.sum(axis=1)
-        w_df["SHV"] = (100.0 - row_sums).clip(lower=0.0)
+    # 先檢查各日期權重加總；若小於 100% 補入「現金／其他」殘差，不以 normalize 改動真實比例
+    row_sums = w_clean.sum(axis=1)
+    gap_mask = (100.0 - row_sums) > 0.5
+    has_cash_gap = bool(gap_mask.any())
+    if has_cash_gap:
+        w_clean["現金／其他"] = (100.0 - row_sums).clip(lower=0.0)
+    elif "SHV" not in w_clean.columns:
+        w_clean["SHV"] = (100.0 - row_sums).clip(lower=0.0)
 
-    ordered_cols = [c for c in ["SPY", "VXUS", "IEF", "GLD", "SHV"] if c in w_df.columns] + [
-        c for c in w_df.columns if c not in ["SPY", "VXUS", "IEF", "GLD", "SHV"]
+    ordered_cols = [c for c in ["SPY", "VXUS", "IEF", "GLD", "SHV", "現金／其他"] if c in w_clean.columns] + [
+        c for c in w_clean.columns if c not in ["SPY", "VXUS", "IEF", "GLD", "SHV", "現金／其他"]
     ]
-    w_df = w_df[ordered_cols]
-    row_totals = w_df.sum(axis=1).replace(0.0, np.nan)
-    w_df = w_df.div(row_totals, axis=0).mul(100.0).fillna(0.0)
+    w_clean = w_clean[ordered_cols]
 
-    if not HAS_PLOTLY or go is None:
-        st.area_chart(w_df, height=320)
-        return
-
-    fig = go.Figure()
-    for col in w_df.columns:
-        fig.add_trace(
-            go.Scatter(
-                x=w_df.index,
-                y=w_df[col],
-                mode="lines",
-                name=col,
-                stackgroup="one",
-                groupnorm="percent",
-                line=dict(width=0.8, color=ASSET_COLORS.get(col, "#64748B")),
-                fillcolor=ASSET_COLORS.get(col, "#64748B"),
-                hovertemplate=f"{col}: %{{y:.1f}}%<extra></extra>",
-            )
-        )
-    fig.update_layout(
-        height=320,
-        hovermode="x unified",
-        margin=dict(l=12, r=12, t=20, b=12),
-        xaxis=dict(fixedrange=True),
-        yaxis=dict(
-            title="權重 (%)",
-            range=[0, 100],
-            ticksuffix="%",
-            fixedrange=True,
-        ),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="#FFFFFF",
+    long_df = (
+        w_clean.reset_index()
+        .rename(columns={w_clean.index.name or "index": "date"})
+        .melt(id_vars="date", var_name="asset", value_name="weight")
     )
-    st.plotly_chart(fig, use_container_width=True, config=LOCKED_PLOTLY_CONFIG)
+    long_df["date"] = pd.to_datetime(long_df["date"])
+
+    color_domain = [c for c in ordered_cols if c in ASSET_COLORS]
+    color_range = [ASSET_COLORS[c] for c in color_domain]
+
+    chart = (
+        alt.Chart(long_df)
+        .mark_area(opacity=0.88)
+        .encode(
+            x=alt.X("date:T", title="日期"),
+            y=alt.Y(
+                "weight:Q",
+                stack="zero",
+                scale=alt.Scale(domain=[0, 100]),
+                axis=alt.Axis(title="權重 (%)", values=[0, 25, 50, 75, 100]),
+            ),
+            color=alt.Color(
+                "asset:N",
+                title="資產",
+                scale=alt.Scale(domain=color_domain, range=color_range) if color_domain else alt.Undefined,
+            ),
+            order=alt.Order("asset:N"),
+            tooltip=[
+                alt.Tooltip("date:T", title="日期"),
+                alt.Tooltip("asset:N", title="資產"),
+                alt.Tooltip("weight:Q", title="權重 (%)", format=".1f"),
+            ],
+        )
+        .properties(height=320, title="資產權重（0–100% 堆疊）")
+    )
+    st.altair_chart(chart, use_container_width=True)
+    if has_cash_gap:
+        st.caption("偵測到部分日期權重加總低於 100%，已將差額列為「現金／其他」（未做比例正規化）。")
 
 
 def enrich_with_trade_cost_cols(
     df: pd.DataFrame,
     base_trades: int,
     base_cost: float,
+    initial_capital: float,
     fallback_note: str,
 ) -> pd.DataFrame:
     out = df.copy()
+    cap = max(float(initial_capital), 1e-6)
     if "trades_count" in out.columns and "交易筆數" not in out.columns:
         out["交易筆數"] = out["trades_count"]
     elif "交易筆數" not in out.columns:
-        out["交易筆數"] = f"基準 {base_trades:,}（未單獨回測）"
+        out["交易筆數"] = f"基準 {base_trades:,}（未逐格重跑）"
 
-    if "total_cost_usd" in out.columns and "累計成本" not in out.columns:
-        out["累計成本"] = out["total_cost_usd"].apply(lambda x: f"${float(x):,.0f}")
-    elif "累計成本" not in out.columns:
-        out["累計成本"] = f"基準 ${base_cost:,.0f}（未單獨回測）"
+    if "total_cost_usd" in out.columns:
+        if "總成本($)" not in out.columns:
+            out["總成本($)"] = out["total_cost_usd"].apply(lambda x: f"${float(x):,.0f}")
+        if "成本佔初始本金 %" not in out.columns:
+            out["成本佔初始本金 %"] = out["total_cost_usd"].apply(lambda x: f"{float(x) / cap * 100:.2f}%")
+    else:
+        if "總成本($)" not in out.columns:
+            out["總成本($)"] = f"基準 ${base_cost:,.0f}（未逐格重跑）"
+        if "成本佔初始本金 %" not in out.columns:
+            out["成本佔初始本金 %"] = f"{base_cost / cap * 100:.2f}%（基準）"
 
     if "口徑註記" not in out.columns:
         out["口徑註記"] = fallback_note
@@ -807,7 +830,7 @@ def build_roadmap_table(
                 "口徑來源": scope,
                 "交易筆數": f"{trades_val:,}",
                 "年化換手": r["ann_turnover"],
-                "累計成本": f"${cost_val:,.0f}",
+                "總成本($)": f"${cost_val:,.0f}",
                 "淨 CAGR": f"{cagr_val:.2f}%" if (idx == 0 and align_baseline_to_ssot) else r["net_cagr"],
                 "MDD": f"{mdd_val:.2f}%" if (idx == 0 and align_baseline_to_ssot) else r["max_dd"],
                 "夏普": f"{sh_val:.2f}",
@@ -825,7 +848,7 @@ def build_roadmap_table(
             "口徑來源": "全站 SSOT",
             "交易筆數": f"{ssot_trades:,}",
             "年化換手": "以 trades.csv 核算",
-            "累計成本": f"${ssot_cost:,.0f}",
+            "總成本($)": f"${ssot_cost:,.0f}",
             "淨 CAGR": f"{ssot_cagr:.2%}",
             "MDD": f"{ssot_mdd:.2%}",
             "夏普": f"{ssot_sharpe:.2f}",
@@ -834,25 +857,11 @@ def build_roadmap_table(
             "四項全過": "—",
             "判定": "主線錨點（請放入 iteration_roadmap.csv 比較候選）",
         },
-        {
-            "優先序": "第一優先（零風險增效）",
-            "候選方案": "門檻 ±5% → ±8% 或季頻檢查",
-            "口徑來源": "待回測",
-            "交易筆數": "待回測",
-            "年化換手": "待回測",
-            "累計成本": f"基準 ${ssot_cost:,.0f} → 預期下降",
-            "淨 CAGR": "待回測",
-            "MDD": "待回測",
-            "夏普": "待回測",
-            "OOS 夏普": "待回測",
-            "WF 8窗": "待回測",
-            "四項全過": "—",
-            "判定": "請放入 iteration_roadmap.csv",
-        },
     ])
 
 
 clean_cfg = sanitize_config(cfg)
+initial_capital = float(clean_cfg.get("initial_capital", 100000))
 
 for i, (_, opts, default_idx) in enumerate(QUESTIONS, start=1):
     if f"quiz_q_{i}" not in st.session_state:
@@ -903,9 +912,10 @@ if missing_opt:
 with st.sidebar:
     st.header("策略設定與可重現性")
     st.caption(f"版本：{APP_VERSION} ｜ 資料截至：{DATA_CUTOFF}")
+    st.caption("修訂註記：權重圖改 Altair 0–100% 堆疊、敏感度表補筆數／成本欄、回測年度與權重圖鎖軸。")
     st.write(f"**標的池：** {', '.join(clean_cfg.get('tickers', []))}")
     st.write(f"**回測起日：** `{clean_cfg.get('backtest_start', '')}`")
-    st.write(f"**初始本金：** `${float(clean_cfg.get('initial_capital', 100000)):,.0f}`")
+    st.write(f"**初始本金：** `${initial_capital:,.0f}`")
     st.write(f"**波動度窗期：** `{clean_cfg.get('vol_window', 60)}` 日")
     st.write(f"**均線濾網：** `{clean_cfg.get('ma_window', 120)}` 日（跌破減半轉 SHV）")
     st.write(f"**SHV 上限：** `{float(clean_cfg.get('max_shv_weight', 0.30)):.0%}`")
@@ -1281,17 +1291,17 @@ with tab_perf:
 
         st.divider()
         st.subheader("各年度報酬對照（Calendar Year Returns）")
-        st.caption(f"口徑說明：2026 年資料僅至 **{DATA_CUTOFF}**（11 月底），非完整年度，故幅度較低屬正常現象；圖表已鎖定軸向防捲動縮放。")
+        st.caption(f"口徑說明：2026 年資料僅至 **{DATA_CUTOFF}**（11 月底），非完整年度；採靜態 Altair 圖表，無滾輪縮放。")
         render_annual_returns_chart(combined_nav[valid_cols], label_map)
     else:
         st.warning("請至少勾選一項策略。")
 
     if weights_df is not None and not weights_df.empty:
         st.divider()
-        st.subheader("五檔資產權重變化（堆疊面積圖，0–100%）")
+        st.subheader("資產權重（0–100% 堆疊）")
         w_plot = weights_df.loc[str(date_range[0]):str(date_range[1])].resample("ME").last().fillna(0.0)
-        render_plotly_weights(w_plot)
-        st.caption("已逐列歸一化至精準 100% 並補齊 SHV 殘差，縱軸固定 0–100% 且鎖定軸向防捲動漂移。")
+        render_weights_stacked_altair(w_plot)
+        st.caption("採 Altair `stack='zero'` 真堆疊、縱軸固定 [0, 100]、無 `.interactive()`。")
 
     st.divider()
     st.subheader("樣本內 vs 樣本外期間切分驗證（單一切分點：2017–2021 vs 2022–2026）")
@@ -1419,7 +1429,8 @@ with tab_stress:
         sens_show,
         base_trades=total_robo_trades,
         base_cost=total_robo_fee,
-        fallback_note="sensitivity_grid.csv 未附各格筆數／成本，先列全站 SSOT 基準對照",
+        initial_capital=initial_capital,
+        fallback_note="sensitivity_grid.csv 未含逐格筆數／成本，先列 SSOT 基準對照（不手填估算）",
     )
     st.dataframe(sens_enriched, use_container_width=True, hide_index=True)
 
@@ -1427,7 +1438,7 @@ with tab_stress:
     st.subheader("分級迭代路線與驗證門檻（Roadmap｜四項全過才採用）")
     st.warning(
         f"口徑提醒：全站 SSOT（`trades.csv` / `nav_comparison.csv`）為 **{total_robo_trades:,} 筆**、成本 **${total_robo_fee:,.0f}**、CAGR **{raw_robo['cagr']:.2%}**。"
-        "若外部 `iteration_roadmap.csv` 的 Baseline 為舊切分或不同成本口徑（例如 1,429 筆／$6,467／4.97%），請保持下方對齊開關開啟或於答辯時明確註明。"
+        "若外部 `iteration_roadmap.csv` 的 Baseline 為舊切分或不同成本口徑，請保持下方對齊開關開啟或於答辯時明確註明。"
     )
     align_ssot = st.toggle(
         "將 Roadmap 第一列 Baseline 對齊全站 SSOT 口徑（建議開啟，避免與 KPI 卡衝突）",
@@ -1457,7 +1468,8 @@ with tab_stress:
             ablation_df,
             base_trades=total_robo_trades,
             base_cost=total_robo_fee,
-            fallback_note="ablation_summary.csv 未附各組筆數／成本，先列全站 SSOT 基準對照",
+            initial_capital=initial_capital,
+            fallback_note="ablation_summary.csv 未含逐組筆數／成本，先列 SSOT 基準對照",
         )
         st.dataframe(ablation_enriched, use_container_width=True, hide_index=True)
         st.caption(
@@ -1502,7 +1514,7 @@ with tab_sim:
     col_ctrl, col_chart = st.columns([1.15, 1.85])
     with col_ctrl:
         st.radio("一鍵套用策略報酬假設", preset_labels, key="sim_preset", on_change=sync_rate_from_preset)
-        init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(float(clean_cfg.get("initial_capital", 100000))), 10000, key="sim_init")
+        init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(initial_capital), 10000, key="sim_init")
         monthly_add = st.slider("每月投入金額 ($)", 0, 50000, 3000, 1000, key="sim_add")
         exp_cagr = st.slider("策略假設年化報酬率 (%)", 0.0, 20.0, step=0.01, key="sim_exp_cagr")
         bench_cagr = st.slider("基準假設年化報酬率 (%)", 0.0, 20.0, float(f6040_cagr_pct), 0.01, key="sim_bench")
@@ -1518,7 +1530,7 @@ with tab_sim:
         if st.button("一鍵還原模擬預設", use_container_width=True):
             st.session_state["sim_preset"] = preset_labels[0]
             st.session_state["sim_exp_cagr"] = float(robo_cagr_pct)
-            st.session_state["sim_init"] = int(float(clean_cfg.get("initial_capital", 100000)))
+            st.session_state["sim_init"] = int(initial_capital)
             st.session_state["sim_add"] = 3000
             st.session_state["sim_bench"] = float(f6040_cagr_pct)
             st.session_state["sim_yrs"] = 10
