@@ -1,0 +1,8 @@
+﻿candidate,trades_count,ann_turnover,total_cost_usd,net_cagr,max_dd,sharpe,oos_sharpe,wf_8win_pass
+"Baseline v3.3 (5%, 120MA, SHV30%)",1429,273.0%,6467.0,4.97%,-14.32%,0.89,1.51,88%
+Ablation: Monthly No-Threshold,535,75.5%,1821.0,5.84%,-13.53%,1.03,1.49,88%
+P1a: Drift 8% (Daily),692,166.8%,4067.0,5.16%,-14.12%,0.91,1.42,88%
+P1b: Quarterly Check (5%),140,37.7%,837.0,4.80%,-13.20%,0.78,1.5,88%
+P2: SHV Cap 40%,1271,219.9%,5175.0,4.66%,-12.37%,0.97,1.61,88%
+Ablation: SHV No-Cap,45,12.3%,249.0,3.22%,-1.34%,3.22,2.71,88%
+P3: MA 200d (Daily 5%),1118,215.3%,5172.0,5.14%,-14.38%,0.91,1.48,88%
