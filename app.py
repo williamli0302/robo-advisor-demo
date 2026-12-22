@@ -37,7 +37,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.8-altair-locked"
+APP_VERSION = "v3.9-homepage-locked"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -75,12 +75,6 @@ ASSET_COLORS = {
     "GLD": "#D97706",
     "SHV": "#64748B",
     "現金／其他": "#94A3B8",
-}
-
-PLOTLY_CONFIG = {
-    "scrollZoom": False,
-    "displayModeBar": True,
-    "modeBarButtonsToRemove": ["select2d", "lasso2d"],
 }
 
 LOCKED_PLOTLY_CONFIG = {
@@ -195,6 +189,7 @@ st.markdown(
         padding: 0.3rem;
         border-radius: 12px;
         margin-bottom: 0.85rem;
+        overflow-x: auto;
     }
     button[data-baseweb="tab"] {
         border-radius: 9px;
@@ -202,6 +197,7 @@ st.markdown(
         font-weight: 600;
         color: #334155;
         border: none;
+        white-space: nowrap;
     }
     button[data-baseweb="tab"][aria-selected="true"] {
         background: #FFFFFF;
@@ -212,6 +208,10 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def clean_zero(val: float, eps: float = 1e-4) -> float:
+    return 0.0 if abs(val) < eps else val
 
 
 @st.cache_data(ttl=60)
@@ -521,8 +521,21 @@ def calc_custom_weights_metrics(w_pct: list[int]) -> dict:
 
 def render_donut_chart(weight_dict: dict, title: str):
     if not HAS_PLOTLY or go is None:
-        st.bar_chart(pd.Series(weight_dict, name="權重 (%)"), height=260)
-        st.caption("提示：目前為原生長條圖降級模式；不支援滾輪縮放。")
+        df_bar = pd.DataFrame([
+            {"asset": k, "weight": float(v)} for k, v in weight_dict.items()
+        ])
+        chart = (
+            alt.Chart(df_bar)
+            .mark_bar()
+            .encode(
+                x=alt.X("asset:N", title="資產", sort=list(weight_dict.keys())),
+                y=alt.Y("weight:Q", title="權重 (%)", scale=alt.Scale(domain=[0, max(weight_dict.values()) * 1.15])),
+                color=alt.Color("asset:N", legend=None),
+            )
+            .properties(height=240, title=title)
+        )
+        st.altair_chart(chart, use_container_width=True)
+        st.caption("靜態圖表已鎖定軸向，不支援滾輪縮放。")
         return
     labels = [TICKER_NAMES.get(k, k) for k in weight_dict.keys()]
     values = list(weight_dict.values())
@@ -547,8 +560,8 @@ def render_donut_chart(weight_dict: dict, title: str):
         legend=dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5),
         paper_bgcolor="rgba(0,0,0,0)",
     )
-    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
-    st.caption("已停用滾輪縮放；若誤觸縮放，請雙擊圖表或點右上工具列 Reset axes 還原。")
+    st.plotly_chart(fig, use_container_width=True, config=LOCKED_PLOTLY_CONFIG)
+    st.caption("已停用滾輪縮放與工具列誤觸，捲動頁面不會改變圖表。")
 
 
 def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
@@ -682,7 +695,6 @@ def render_weights_stacked_altair(w_df: pd.DataFrame):
     if float(w_clean.max().max()) <= 1.5:
         w_clean = w_clean * 100.0
 
-    # 先檢查各日期權重加總；若小於 100% 補入「現金／其他」殘差，不以 normalize 改動真實比例
     row_sums = w_clean.sum(axis=1)
     gap_mask = (100.0 - row_sums) > 0.5
     has_cash_gap = bool(gap_mask.any())
@@ -825,8 +837,9 @@ def build_roadmap_table(
                 verdict = f"未過關（缺：{','.join(missing)}）"
                 scope = "外部 Roadmap CSV"
 
+            cand_label = f"Baseline {APP_VERSION} / Robo_IVP_Trend" if idx == 0 else r["candidate"]
             rows.append({
-                "候選方案": r["candidate"],
+                "候選方案": cand_label,
                 "口徑來源": scope,
                 "交易筆數": f"{trades_val:,}",
                 "年化換手": r["ann_turnover"],
@@ -844,7 +857,7 @@ def build_roadmap_table(
     return pd.DataFrame([
         {
             "優先序": "主線基準（SSOT）",
-            "候選方案": "Baseline v3.3 / Robo_IVP_Trend",
+            "候選方案": f"Baseline {APP_VERSION} / Robo_IVP_Trend",
             "口徑來源": "全站 SSOT",
             "交易筆數": f"{ssot_trades:,}",
             "年化換手": "以 trades.csv 核算",
@@ -912,7 +925,7 @@ if missing_opt:
 with st.sidebar:
     st.header("策略設定與可重現性")
     st.caption(f"版本：{APP_VERSION} ｜ 資料截至：{DATA_CUTOFF}")
-    st.caption("修訂註記：權重圖改 Altair 0–100% 堆疊、敏感度表補筆數／成本欄、回測年度與權重圖鎖軸。")
+    st.caption("修訂註記：首頁圖表鎖定防捲動、Roadmap 標籤對齊全站版本、CAGR 註明 252 日交易日年化、修正 -0.00。")
     st.write(f"**標的池：** {', '.join(clean_cfg.get('tickers', []))}")
     st.write(f"**回測起日：** `{clean_cfg.get('backtest_start', '')}`")
     st.write(f"**初始本金：** `${initial_capital:,.0f}`")
@@ -952,7 +965,7 @@ c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}", help="回測期間結束時的帳戶總淨值")
 c1.markdown('<div class="kpi-sub">截至 2026-11-30</div>', unsafe_allow_html=True)
 c2.metric("夏普比率", f"{raw_robo['sharpe']:.2f}", help="每承擔 1 單位總波動所換得的超額報酬，越高越穩")
-c2.markdown(f'<div class="kpi-sub">CAGR {raw_robo["cagr"]:.2%}（全站 SSOT）</div>', unsafe_allow_html=True)
+c2.markdown(f'<div class="kpi-sub">CAGR {raw_robo["cagr"]:.2%}（252日年化；日曆年反推約5.41%）</div>', unsafe_allow_html=True)
 c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌到谷底的最大跌幅，越接近 0% 代表跌幅越淺")
 c3.markdown('<div class="kpi-sub">抗跌優先</div>', unsafe_allow_html=True)
 c4.metric("MDD 修復時間", raw_robo["recovery_text"], help="最大回撤谷底回到前高所需的時間")
@@ -990,6 +1003,8 @@ with st.container(border=True):
             st.session_state["show_quiz_tip"] = True
         if st.session_state["show_quiz_tip"]:
             st.caption("請點選下方第一個分頁「風險評估」開始作答。")
+
+st.caption("提示：窄螢幕或手機檢視表格時，可左右滑動查看右側欄位。")
 
 tab_quiz, tab_rec, tab_perf, tab_stress, tab_sim, tab_custom, tab_audit = st.tabs([
     "風險評估",
@@ -1700,11 +1715,16 @@ with tab_custom:
             else "未偵測到 `asset_returns.csv`，目前以基準報酬與波動度作簡化近似試算。"
         )
 
+        d_cagr = clean_zero((m_custom["cagr"] - raw_robo["cagr"]) * 100.0)
+        d_vol = clean_zero((m_custom["vol"] - raw_robo["vol"]) * 100.0)
+        d_sh = clean_zero(m_custom["sharpe"] - raw_robo["sharpe"])
+        d_mdd = clean_zero((m_custom["mdd"] - raw_robo["mdd"]) * 100.0)
+
         m_a, m_b, m_c, m_d = st.columns(4)
-        m_a.metric("年化報酬 (CAGR)", f"{m_custom['cagr']:.2%}", f"{(m_custom['cagr'] - raw_robo['cagr'])*100:+.2f}% vs Robo")
-        m_b.metric("年化波動度", f"{m_custom['vol']:.2%}", f"{(m_custom['vol'] - raw_robo['vol'])*100:+.2f}% vs Robo")
-        m_c.metric("夏普比率", f"{m_custom['sharpe']:.2f}", f"{m_custom['sharpe'] - raw_robo['sharpe']:+.2f} vs Robo")
-        m_d.metric("最大回撤 (MDD)", f"{m_custom['mdd']:.2%}", f"{(m_custom['mdd'] - raw_robo['mdd'])*100:+.2f}% vs Robo")
+        m_a.metric("年化報酬 (CAGR)", f"{m_custom['cagr']:.2%}", f"{d_cagr:+.2f}% vs Robo")
+        m_b.metric("年化波動度", f"{m_custom['vol']:.2%}", f"{d_vol:+.2f}% vs Robo")
+        m_c.metric("夏普比率", f"{m_custom['sharpe']:.2f}", f"{d_sh:+.2f} vs Robo")
+        m_d.metric("最大回撤 (MDD)", f"{m_custom['mdd']:.2%}", f"{d_mdd:+.2f}% vs Robo")
 
         s_col1, s_col2, s_col3, s_col4, s_col5 = st.columns(5)
         if s_col1.button("存為快照 A", use_container_width=True):
@@ -1780,6 +1800,7 @@ with tab_audit:
     )
     st.markdown(
         f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
+        "- **年化口徑：** 績效指標統一採交易日曆年化（252 天，CAGR 5.44%）；若以日曆年／起訖日反推約 5.41% 為不同年化口徑。\n"
         "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
         "- **再平衡門檻：** 依設定之偏離門檻（`±5%`，含等號）檢視是否調整，控制換手率。\n"
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
@@ -1808,7 +1829,7 @@ with tab_audit:
         f"- 資料截至：{DATA_CUTOFF}\n"
         f"- 目前風險分型：{st.session_state.get('risk_profile') or '未完成（預設穩健型）'}\n"
         f"- Dry-run 模擬單：{rcp_line}\n"
-        f"- Robo_IVP_Trend：期末淨值 ${raw_robo['final']:,.2f}｜CAGR {raw_robo['cagr']:.2%}｜波動度 {raw_robo['vol']:.2%}｜夏普 {raw_robo['sharpe']:.2f}｜MDD {raw_robo['mdd']:.2%}\n"
+        f"- Robo_IVP_Trend：期末淨值 ${raw_robo['final']:,.2f}｜CAGR {raw_robo['cagr']:.2%}（252日年化）｜波動度 {raw_robo['vol']:.2%}｜夏普 {raw_robo['sharpe']:.2f}｜MDD {raw_robo['mdd']:.2%}\n"
         f"- Fixed_60_40：期末淨值 ${raw_6040['final']:,.2f}｜CAGR {raw_6040['cagr']:.2%}｜波動度 {raw_6040['vol']:.2%}｜夏普 {raw_6040['sharpe']:.2f}｜MDD {raw_6040['mdd']:.2%}\n"
         f"- SPY_Buy_Hold：期末淨值 ${raw_spy['final']:,.2f}｜CAGR {raw_spy['cagr']:.2%}｜波動度 {raw_spy['vol']:.2%}｜夏普 {raw_spy['sharpe']:.2f}｜MDD {raw_spy['mdd']:.2%}\n"
     )
