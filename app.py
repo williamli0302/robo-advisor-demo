@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.3-product-ui"
+APP_VERSION = "v3.4-roadmap-ready"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -1161,7 +1161,7 @@ with tab_perf:
 
 # ==================== Tab 4: 壓力區間與拆解 ====================
 with tab_stress:
-    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>檢視歷史與假設極端情境抗跌度、參數敏感度、策略拆解，以及換手率改善研究框架。</div>', unsafe_allow_html=True)
+    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>檢視歷史與假設極端情境抗跌度、參數敏感度、策略拆解，以及分級迭代路線與驗證門檻。</div>', unsafe_allow_html=True)
     st.subheader("極端市場壓力區間拆解")
     periods = stress_df["Period"].unique().tolist()
     sel_period = st.radio("選擇壓力區間", ["全部"] + periods, horizontal=True)
@@ -1229,14 +1229,55 @@ with tab_stress:
     st.dataframe(sens_show, use_container_width=True, hide_index=True)
 
     st.divider()
-    st.subheader("換手率改善研究對照（門檻放寬／季頻檢查｜待回測驗證）")
-    st.caption("目前主線為 ±5% 門檻（含等號）與現行交易紀錄；下表為研究假設對照框架，實際數值需由回測腳本重跑填入，避免混用。")
-    turnover_study_df = pd.DataFrame([
-        {"方案": "現行基準（±5% 門檻）", "交易筆數": f"{len(trades_df):,} 筆", "累計成本": f"${total_robo_fee:,.0f}", "研究定位": "主線錨點（已實測）"},
-        {"方案": "放寬門檻（±8%）", "交易筆數": "待回測", "累計成本": "預期下降", "研究定位": "降低邊界換手摩擦"},
-        {"方案": "季頻檢查 + 門檻", "交易筆數": "待回測", "累計成本": "預期顯著下降", "研究定位": "測試訊號延遲代價"},
+    st.subheader("分級迭代路線與驗證門檻（Roadmap）")
+    roadmap_df = pd.DataFrame([
+        {
+            "優先序": "第一優先（零風險增效）",
+            "候選方案": "門檻 ±5% → ±8% 或季頻檢查",
+            "交易筆數": "待回測",
+            "累計成本": f"基準 ${total_robo_fee:,.0f} → 預期下降",
+            "預期報酬／回撤": "報酬幾乎不變、淨績效上升",
+            "必要驗證": "新舊對照表（筆數、成本、報酬、回撤四欄並排）",
+        },
+        {
+            "優先序": "第二優先（小改邏輯）",
+            "候選方案": "SHV 上限 30% → 40%",
+            "交易筆數": "待回測",
+            "累計成本": "待回測",
+            "預期報酬／回撤": "拆解表已示無上限較佳，40% 為折衷",
+            "必要驗證": "樣本外（OOS）確認無衰減",
+        },
+        {
+            "優先序": "第三優先（規則微調）",
+            "候選方案": "均線 120 日 → 200 日或漸進減碼",
+            "交易筆數": "待回測",
+            "累計成本": "待回測",
+            "預期報酬／回撤": "敏感度示 200 日略高、回撤略淺",
+            "必要驗證": "Walk-Forward 8 窗重跑，排除挑參數",
+        },
+        {
+            "優先序": "加新零件（完整驗證）",
+            "候選方案": "波動率目標化（超標降曝險）",
+            "交易筆數": "待回測",
+            "累計成本": "待回測",
+            "預期報酬／回撤": "預期夏普提升",
+            "必要驗證": "敏感度 + 樣本外，缺一不可",
+        },
+        {
+            "優先序": "加新零件（完整驗證）",
+            "候選方案": "動能因子（12M 動能排序加權）",
+            "交易筆數": "預期上升",
+            "累計成本": "預期上升",
+            "預期報酬／回撤": "毛報酬升，須扣成本算淨效果",
+            "必要驗證": "報酬增量與新增成本合併核算",
+        },
     ])
-    st.dataframe(turnover_study_df, use_container_width=True, hide_index=True)
+    st.dataframe(roadmap_df, use_container_width=True, hide_index=True)
+
+    st.caption(
+        "明確不做（紅線）：(1) 試參數到報酬最高（防過度配適）；"
+        "(2) 加槓桿（破壞怕跌客群定位）；(3) 換長債衝報酬（2022 壓力表教訓）。"
+    )
 
     if ablation_df is not None and not ablation_df.empty:
         st.divider()
