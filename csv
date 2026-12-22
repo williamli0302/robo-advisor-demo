@@ -1,0 +1,8 @@
+candidate,trades_count,total_cost_usd,net_cagr,max_dd,sharpe,oos_sharpe,wf_8win_pass,all_4_pass,verdict
+Baseline_v3.3_5pct_120MA_SHV30,,11378,5.28%,-12.93%,1.01,baseline,baseline,,anchor
+P1a_Drift_8pct_Daily,,,,,,,,,pending
+P1b_Quarterly_Check_5pct,,,,,,,,,pending
+P2_SHV_Cap_40pct,,,,,,,,,pending
+P3_MA_200d_or_Gradual,,,,,,,,,pending
+P4_Vol_Targeting,,,,,,,,,pending
+P5_Momentum_12M,,,,,,,,,pending
