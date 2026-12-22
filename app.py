@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.2-audit-ready"
+APP_VERSION = "v3.3-product-ui"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -68,9 +68,9 @@ TICKER_NAMES = {
 }
 
 ASSET_COLORS = {
-    "SPY": "#1F5AA6",
-    "VXUS": "#0EA5E9",
-    "IEF": "#0F766E",
+    "SPY": "#1D4ED8",
+    "VXUS": "#0284C7",
+    "IEF": "#0D9488",
     "GLD": "#D97706",
     "SHV": "#64748B",
 }
@@ -84,80 +84,115 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    .stApp {
+        background: #F4F7FB;
+        color: #0F172A;
+    }
     .block-container {
-        padding-top: 1.4rem;
-        padding-bottom: 2.5rem;
-        max-width: 1400px;
+        padding-top: 1.25rem;
+        padding-bottom: 2.6rem;
+        max-width: 1380px;
     }
     .hero-banner {
-        background: linear-gradient(135deg, #0B1F3A 0%, #164B8A 60%, #1F6FB2 100%);
+        background: linear-gradient(120deg, #0F172A 0%, #1E3A8A 55%, #0369A1 100%);
         color: #FFFFFF;
-        padding: 1.35rem 1.7rem;
-        border-radius: 16px;
+        padding: 1.45rem 1.8rem;
+        border-radius: 18px;
         margin-bottom: 1rem;
-        box-shadow: 0 10px 28px rgba(11, 31, 58, 0.14);
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .hero-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 1rem;
+        flex-wrap: wrap;
     }
     .hero-banner h1 {
-        margin: 0 0 0.3rem 0;
-        font-size: 1.7rem;
+        margin: 0 0 0.35rem 0;
+        font-size: 1.72rem;
         font-weight: 700;
-        letter-spacing: -0.01em;
+        letter-spacing: -0.02em;
         color: #FFFFFF;
     }
     .hero-banner p {
         margin: 0;
-        font-size: 0.92rem;
+        font-size: 0.93rem;
         color: rgba(255, 255, 255, 0.88);
     }
     .status-pill {
         display: inline-block;
-        padding: 0.2rem 0.65rem;
+        padding: 0.24rem 0.72rem;
         border-radius: 999px;
         font-size: 0.78rem;
         font-weight: 600;
         background: rgba(255, 255, 255, 0.16);
+        border: 1px solid rgba(255, 255, 255, 0.22);
         color: #FFFFFF;
-        margin-right: 0.4rem;
-        margin-top: 0.55rem;
+        margin-right: 0.45rem;
+        margin-top: 0.6rem;
     }
     .tab-purpose {
-        background: #F8FAFC;
-        border-left: 4px solid #164B8A;
-        padding: 0.55rem 0.85rem;
-        border-radius: 0 8px 8px 0;
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-left: 4px solid #1D4ED8;
+        padding: 0.65rem 0.95rem;
+        border-radius: 10px;
         color: #334155;
-        font-size: 0.9rem;
-        margin-bottom: 0.9rem;
+        font-size: 0.91rem;
+        margin-bottom: 1rem;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+    }
+    .formula-box {
+        background: #F8FAFC;
+        border: 1px solid #CBD5E1;
+        border-radius: 12px;
+        padding: 0.8rem 1rem;
+        font-size: 0.88rem;
+        color: #1E293B;
+        margin-top: 0.5rem;
     }
     div[data-testid="stMetric"] {
-        background-color: #FFFFFF;
+        background: #FFFFFF;
         border: 1px solid #E2E8F0;
-        border-radius: 12px;
-        padding: 0.85rem 1.05rem;
-        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+        border-radius: 14px;
+        padding: 0.9rem 1.1rem;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
     }
     div[data-testid="stMetricLabel"] > div {
         font-weight: 600;
         color: #475569;
     }
     div[data-testid="stMetricValue"] > div {
-        font-size: clamp(1.15rem, 1.45vw, 1.5rem);
+        font-size: clamp(1.18rem, 1.45vw, 1.52rem);
+        color: #0F172A;
     }
     .kpi-sub {
         margin-top: -0.45rem;
         margin-bottom: 0.8rem;
-        font-size: 0.76rem;
+        font-size: 0.77rem;
         color: #64748B;
         text-align: center;
     }
+    div[data-baseweb="tab-list"] {
+        gap: 0.35rem;
+        background: #E2E8F0;
+        padding: 0.3rem;
+        border-radius: 12px;
+        margin-bottom: 0.85rem;
+    }
     button[data-baseweb="tab"] {
-        border-radius: 8px 8px 0 0;
-        padding: 0.6rem 0.95rem;
+        border-radius: 9px;
+        padding: 0.52rem 0.9rem;
         font-weight: 600;
+        color: #334155;
+        border: none;
     }
     button[data-baseweb="tab"][aria-selected="true"] {
-        background-color: #FFFFFF;
-        color: #164B8A;
+        background: #FFFFFF;
+        color: #1D4ED8;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
     }
     </style>
     """,
@@ -469,13 +504,13 @@ def render_donut_chart(weight_dict: dict, title: str):
         return
     labels = [TICKER_NAMES.get(k, k) for k in weight_dict.keys()]
     values = list(weight_dict.values())
-    colors = [ASSET_COLORS.get(k, "#1F5AA6") for k in weight_dict.keys()]
+    colors = [ASSET_COLORS.get(k, "#1D4ED8") for k in weight_dict.keys()]
     fig = go.Figure(
         data=[
             go.Pie(
                 labels=labels,
                 values=values,
-                hole=0.58,
+                hole=0.62,
                 marker=dict(colors=colors, line=dict(color="#FFFFFF", width=2)),
                 textinfo="percent",
                 hovertemplate="%{label}<br>權重：%{value}%<extra></extra>",
@@ -483,11 +518,12 @@ def render_donut_chart(weight_dict: dict, title: str):
         ]
     )
     fig.update_layout(
-        title=dict(text=title, x=0.5, font=dict(size=14)),
-        height=270,
-        margin=dict(l=8, r=8, t=36, b=8),
+        title=dict(text=title, x=0.5, font=dict(size=14, color="#0F172A")),
+        height=275,
+        margin=dict(l=8, r=8, t=38, b=8),
         showlegend=True,
-        legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5),
+        legend=dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5),
+        paper_bgcolor="rgba(0,0,0,0)",
     )
     st.plotly_chart(fig, use_container_width=True)
 
@@ -497,19 +533,14 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
     if len(yr_ends) < 2:
         return
     annual = yr_ends.pct_change().dropna(how="all") * 100.0
-    idx_labels = []
-    for ts in annual.index:
-        if ts.year == 2026:
-            idx_labels.append("2026 (至11月底)")
-        else:
-            idx_labels.append(str(ts.year))
+    idx_labels = ["2026 (至11月底)" if ts.year == 2026 else str(ts.year) for ts in annual.index]
     annual.index = idx_labels
     if not HAS_PLOTLY:
         st.bar_chart(annual, height=300)
         return
     palette = {
-        "Robo_IVP_Trend": "#1F5AA6",
-        "Fixed_60_40": "#0F766E",
+        "Robo_IVP_Trend": "#1D4ED8",
+        "Fixed_60_40": "#0D9488",
         "SPY_Buy_Hold": "#D97706",
         "Robo_ML_Regime": "#7C3AED",
     }
@@ -532,6 +563,8 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
         margin=dict(l=12, r=12, t=24, b=12),
         yaxis_title="年度報酬 (%)",
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#FFFFFF",
     )
     st.plotly_chart(fig, use_container_width=True)
 
@@ -539,8 +572,8 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
 def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
     fig = go.Figure()
     palette = {
-        "Robo_IVP_Trend": "#1F5AA6",
-        "Fixed_60_40": "#0F766E",
+        "Robo_IVP_Trend": "#1D4ED8",
+        "Fixed_60_40": "#0D9488",
         "SPY_Buy_Hold": "#D97706",
         "Robo_ML_Regime": "#7C3AED",
     }
@@ -565,7 +598,7 @@ def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
                 mode="lines",
                 name=label_map.get(col, col),
                 line=dict(
-                    width=2.7 if col == "Robo_IVP_Trend" else 1.8,
+                    width=2.8 if col == "Robo_IVP_Trend" else 1.8,
                     dash="dash" if col == "Robo_ML_Regime" else "solid",
                     color=palette.get(col),
                 ),
@@ -593,6 +626,8 @@ def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
         margin=dict(l=12, r=12, t=28, b=12),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
         yaxis_title=y_title,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#FFFFFF",
     )
     st.plotly_chart(fig, use_container_width=True)
 
@@ -614,6 +649,8 @@ def render_plotly_weights(w_df: pd.DataFrame):
         hovermode="x unified",
         margin=dict(l=12, r=12, t=20, b=12),
         yaxis_title="權重 (%)",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#FFFFFF",
     )
     st.plotly_chart(fig, use_container_width=True)
 
@@ -642,15 +679,19 @@ if "pending_drift_weights" not in st.session_state:
     st.session_state["pending_drift_weights"] = None
 
 active_profile = st.session_state["risk_profile"] or "穩健型"
-kyc_badge = f"KYC：{st.session_state['risk_profile']}" if st.session_state["risk_profile"] else "KYC：尚未完成（預設穩健）"
+kyc_badge = f"KYC：{st.session_state['risk_profile']}" if st.session_state["risk_profile"] else "KYC：預設穩健"
 st.markdown(
     f"""
     <div class="hero-banner">
-        <h1>跨資產動態風險理財機器人</h1>
-        <p>IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡（含等號觸發）</p>
+        <div class="hero-top">
+            <div>
+                <h1>跨資產智能投資顧問</h1>
+                <p>IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡（含等號）</p>
+            </div>
+        </div>
         <div>
-            <span class="status-pill">資料截至 {DATA_CUTOFF}</span>
             <span class="status-pill">{kyc_badge}</span>
+            <span class="status-pill">資料截至 {DATA_CUTOFF}</span>
             <span class="status-pill">版本 {APP_VERSION}</span>
         </div>
     </div>
@@ -728,7 +769,7 @@ with st.container(border=True):
     col_sum, col_donut, col_cta = st.columns([3.1, 1.8, 1.15], gap="medium")
     with col_sum:
         st.markdown(
-            f"**投資建議摘要：** {vm_verdict} "
+            f"**帳戶策略摘要：** {vm_verdict} "
             "完整策略保留 SHV 30% 上限與 ±5% 門檻（含等號），主要是為了控管集中度、避免頻繁換手摩擦並維持規則紀律。\n\n"
             "- **適合誰：** 重視回撤控管、能接受報酬低於大盤、希望降低震盪期間情緒干擾的投資人。\n"
             "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上最大回撤的投資人。"
@@ -1129,19 +1170,39 @@ with tab_stress:
 
     st.divider()
     st.subheader("假設極端情境壓力測試（股債同跌 20% + 匯率貶 10%）")
-    st.caption("以目前 KYC 對應之目標配置試算方向性衝擊（假設台幣相對美元貶值 10%，即 USD/TWD 上升 10%）；不含動態切現金與避險調整。")
     profile_stress = st.session_state["risk_profile"] or "穩健型"
     w_stress = REC_MAP[profile_stress]
-    eq_w = (w_stress["SPY"] + w_stress["VXUS"]) / 100.0
-    bd_w = w_stress["IEF"] / 100.0
+    eq_bd_w = (w_stress["SPY"] + w_stress["VXUS"] + w_stress["IEF"]) / 100.0
     gld_w = w_stress["GLD"] / 100.0
     shv_w = w_stress["SHV"] / 100.0
-    usd_shock = eq_w * (-0.20) + bd_w * (-0.20) + gld_w * (-0.05) + shv_w * 0.0
+
+    include_gold_shock = st.checkbox(
+        "納入額外假設：黃金（GLD）同步下跌 5%（未勾選則僅計算股債同跌 20%）",
+        value=True,
+        key="stress_include_gold",
+    )
+    gold_shock_rate = -0.05 if include_gold_shock else 0.0
+    eq_bd_shock = eq_bd_w * (-0.20)
+    gold_shock = gld_w * gold_shock_rate
+    usd_shock = eq_bd_shock + gold_shock + shv_w * 0.0
     twd_shock = (1.0 + usd_shock) * 1.10 - 1.0
+
     s_c1, s_c2, s_c3 = st.columns(3)
     s_c1.metric(f"{profile_stress} 假設衝擊 (USD)", f"{usd_shock:.2%}")
     s_c2.metric(f"{profile_stress} 假設衝擊 (TWD，貶10%)", f"{twd_shock:.2%}")
     s_c3.metric("對照：60/40 假設衝擊 (TWD)", f"{((1.0 - 0.20) * 1.10 - 1.0):.2%}")
+
+    st.markdown(
+        f'<div class="formula-box">'
+        f'<strong>拆解明細（{profile_stress} 靜態配置）：</strong>'
+        f'股債合計 {eq_bd_w:.0%} × (-20%) = <strong>{eq_bd_shock:.2%}</strong>'
+        f'{" ＋ 黃金 " + f"{gld_w:.0%}" + " × (-5%) = <strong>" + f"{gold_shock:.2%}" + "</strong>（額外假設）" if include_gold_shock else "（未含黃金額外假設）"}'
+        f' → USD 合計 <strong>{usd_shock:.2%}</strong>；'
+        f'若台幣貶 10%（乘以 1.10），TWD 衝擊為 <strong>{twd_shock:.2%}</strong>。'
+        f'（註：此為靜態假設試算，與歷史回測最大回撤 {raw_robo["mdd"]:.2%} 為不同口徑。）'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 
     st.divider()
     st.subheader("參數敏感度互動查詢")
