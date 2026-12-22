@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 import json
 from pathlib import Path
 import numpy as np
@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.9.1"
+APP_VERSION = "v2.10"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -321,15 +321,23 @@ def effective_monthly_rate(cagr_pct: float) -> float:
     return (1.0 + cagr_pct / 100.0) ** (1.0 / 12.0) - 1.0
 
 
+def set_profile_state(profile: str, score: int | None, preset_used: bool):
+    st.session_state["risk_profile"] = profile
+    st.session_state["risk_score"] = score
+    st.session_state["quiz_preset_used"] = preset_used
+    try:
+        st.query_params["profile"] = profile
+    except Exception:
+        pass
+
+
 def apply_quiz_preset(profile: str):
     target_map = {"保守型": 0, "穩健型": 2, "積極型": 3}
     idx = target_map[profile]
     for i in range(1, len(QUESTIONS) + 1):
         st.session_state[f"quiz_q_{i}"] = QUESTIONS[i - 1][1][idx]
     score_map = {"保守型": 15, "穩健型": 25, "積極型": 36}
-    st.session_state["risk_profile"] = profile
-    st.session_state["risk_score"] = score_map[profile]
-    st.session_state["quiz_preset_used"] = True
+    set_profile_state(profile, score_map[profile], True)
 
 
 def reset_quiz_defaults():
@@ -338,6 +346,38 @@ def reset_quiz_defaults():
     st.session_state["risk_profile"] = None
     st.session_state["risk_score"] = None
     st.session_state["quiz_preset_used"] = False
+    try:
+        if "profile" in st.query_params:
+            del st.query_params["profile"]
+    except Exception:
+        pass
+
+
+def clamp_date_range(start_d: date, end_d: date, min_d: date, max_d: date) -> tuple[date, date]:
+    s = max(min_d, min(start_d, max_d))
+    e = max(s, min(end_d, max_d))
+    return (s, e)
+
+
+def calc_custom_weights_metrics(w_pct: list[int]) -> dict:
+    w_vec = np.array(w_pct, dtype=float) / 100.0
+    cols_5 = ["SPY", "VXUS", "IEF", "GLD", "SHV"]
+    if asset_ret_df is not None and all(c in asset_ret_df.columns for c in cols_5):
+        port_dr = asset_ret_df[cols_5].dropna() @ w_vec
+        port_nav = (1.0 + port_dr).cumprod() * 100000.0
+        m = calc_metrics_raw(port_nav)
+        return {"cagr": m["cagr"], "vol": m["vol"], "sharpe": m["sharpe"], "mdd": m["mdd"], "exact": True}
+    approx_cagr = (
+        w_vec[0] * raw_spy["cagr"]
+        + w_vec[1] * (raw_spy["cagr"] * 0.8)
+        + w_vec[2] * 0.025
+        + w_vec[3] * (raw_spy["cagr"] * 0.7)
+        + w_vec[4] * 0.02
+    )
+    approx_vol = float(np.sqrt((w_vec[0] * raw_spy["vol"]) ** 2 + (w_vec[2] * 0.07) ** 2 + (w_vec[4] * 0.01) ** 2))
+    approx_sharpe = approx_cagr / approx_vol if approx_vol > 0 else 0.0
+    approx_mdd = -(approx_vol * 2.2)
+    return {"cagr": approx_cagr, "vol": approx_vol, "sharpe": approx_sharpe, "mdd": approx_mdd, "exact": False}
 
 
 def render_plotly_perf(df: pd.DataFrame, is_dd: bool, label_map: dict):
@@ -417,7 +457,8 @@ for i, (_, opts, default_idx) in enumerate(QUESTIONS, start=1):
     if f"quiz_q_{i}" not in st.session_state:
         st.session_state[f"quiz_q_{i}"] = opts[default_idx]
 if "risk_profile" not in st.session_state:
-    st.session_state["risk_profile"] = None
+    qp = st.query_params.get("profile") if hasattr(st, "query_params") else None
+    st.session_state["risk_profile"] = qp if qp in REC_MAP else None
 if "risk_score" not in st.session_state:
     st.session_state["risk_score"] = None
 if "quiz_preset_used" not in st.session_state:
@@ -426,6 +467,8 @@ if "show_quiz_tip" not in st.session_state:
     st.session_state["show_quiz_tip"] = False
 if "dry_run_receipt" not in st.session_state:
     st.session_state["dry_run_receipt"] = None
+if "custom_snapshots" not in st.session_state:
+    st.session_state["custom_snapshots"] = {}
 
 missing_opt = [k for k, ok in file_status.items() if not ok and k != "ml_regime_overlay.csv"]
 if missing_opt:
@@ -442,10 +485,13 @@ with st.sidebar:
     st.write(f"**SHV 上限：** `{float(clean_cfg.get('max_shv_weight', 0.30)):.0%}`")
     st.write(f"**再平衡門檻：** `±{float(clean_cfg.get('drift_threshold', 0.05)):.0%}`")
     st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
+
+    loaded_cnt = sum(1 for v in file_status.values() if v)
+    st.caption(f"選配檔狀態：{loaded_cnt} / {len(file_status)} 已載入")
     st.markdown(f"**評估進度：** {'已完成' if st.session_state['risk_profile'] else '未完成（預設穩健範例）'}")
     if st.session_state["risk_profile"]:
         st.success(f"目前風險分型：{st.session_state['risk_profile']}")
-    with st.expander("選配資料檔載入狀態", expanded=False):
+    with st.expander("選配資料檔明細", expanded=False):
         for fname, ok in file_status.items():
             st.write(f"{'已載入' if ok else '未上傳'}：`{fname}`")
     if st.button("清除快取並重新載入資料", use_container_width=True):
@@ -548,15 +594,14 @@ with tab_quiz:
             profile = "穩健型"
         else:
             profile = "積極型"
-        st.session_state["risk_profile"] = profile
-        st.session_state["risk_score"] = total_score
-        st.session_state["quiz_preset_used"] = False
+        set_profile_state(profile, total_score, False)
 
     if st.session_state["risk_profile"]:
         p = st.session_state["risk_profile"]
-        show_score = st.session_state.get("risk_score", total_score)
+        show_score = st.session_state.get("risk_score")
+        score_txt = f"{show_score} / 40" if show_score is not None else "網址參數帶入"
         tag = "（快捷示範）" if st.session_state.get("quiz_preset_used") else ""
-        st.success(f"評估分數：{show_score} / 40 ｜ 你的風險屬性為：**{p}** {tag}")
+        st.success(f"評估分數：{score_txt} ｜ 你的風險屬性為：**{p}** {tag}")
         with st.container(border=True):
             st.markdown("**同步預覽建議權重（靜態示範，非動態回測逐日權重）**")
             st.dataframe(
@@ -613,7 +658,8 @@ with tab_rec:
         total_cost = float(order_df["預估成本（手續費+滑價 0.10%）"].sum()) + wire_fee
         st.write(f"預估總交易成本：**${total_cost:,.2f}**" + (f"（約 NT${total_cost * fx_rate:,.0f}，含電匯 $25）" if include_fx_wire else ""))
         ack = st.checkbox("我了解此為課程展示用模擬委託清單，非實際券商下單與投資建議。")
-        if st.button("產生模擬確認單（Dry-run）", disabled=not ack):
+        col_r1, col_r2 = st.columns([2, 1])
+        if col_r1.button("產生模擬確認單（Dry-run）", disabled=not ack, use_container_width=True):
             st.session_state["dry_run_receipt"] = {
                 "order_id": f"DRY-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
                 "profile": profile,
@@ -621,6 +667,10 @@ with tab_rec:
                 "est_cost_usd": round(total_cost, 2),
                 "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
+        if col_r2.button("清除確認單", use_container_width=True):
+            st.session_state["dry_run_receipt"] = None
+            st.rerun()
+
         if st.session_state["dry_run_receipt"]:
             rcp = st.session_state["dry_run_receipt"]
             with st.container(border=True):
@@ -641,6 +691,21 @@ with tab_perf:
         st.session_state["perf_sel_strats"] = all_strats.copy()
     if "perf_date_range" not in st.session_state:
         st.session_state["perf_date_range"] = (min_date, max_date)
+
+    # 快速區間按鈕（上台秒切）
+    q_cols = st.columns(6)
+    quick_presets = [
+        ("全部", (min_date, max_date)),
+        ("近 1 年", (date(max_date.year - 1, max_date.month, max_date.day), max_date)),
+        ("近 3 年", (date(max_date.year - 3, max_date.month, max_date.day), max_date)),
+        ("近 5 年", (date(max_date.year - 5, max_date.month, max_date.day), max_date)),
+        ("2020 疫情", (date(2020, 1, 1), date(2020, 12, 31))),
+        ("2022 升息", (date(2022, 1, 1), date(2022, 12, 31))),
+    ]
+    for q_col, (q_label, (qs, qe)) in zip(q_cols, quick_presets):
+        if q_col.button(q_label, use_container_width=True, key=f"qrange_{q_label}"):
+            st.session_state["perf_date_range"] = clamp_date_range(qs, qe, min_date, max_date)
+            st.rerun()
 
     col_t1, col_t2, col_t3, col_t4 = st.columns([2.2, 1.1, 2.0, 0.8])
     sel_strats = col_t1.multiselect("選擇要顯示的策略", all_strats, key="perf_sel_strats")
@@ -980,39 +1045,54 @@ with tab_custom:
         st.error(f"配置總計為 {total_w}%，請調整至 100% 或按上方「按比例正規化為 100%」。")
     else:
         st.success("配置總計 100%，比例正確。")
-        w_vec = np.array([w_spy, w_vxus, w_ief, w_gld, w_shv], dtype=float) / 100.0
-        cols_5 = ["SPY", "VXUS", "IEF", "GLD", "SHV"]
-
-        if asset_ret_df is not None and all(c in asset_ret_df.columns for c in cols_5):
-            st.caption("已採用 `asset_returns.csv` 真實歷史日報酬與共變數計算。")
-            port_dr = asset_ret_df[cols_5].dropna() @ w_vec
-            port_nav = (1.0 + port_dr).cumprod() * 100000.0
-            m_custom = calc_metrics_raw(port_nav)
-            approx_cagr, approx_vol, approx_sharpe, approx_mdd = (
-                m_custom["cagr"], m_custom["vol"], m_custom["sharpe"], m_custom["mdd"]
-            )
-        else:
-            st.caption("未偵測到 `asset_returns.csv`，目前以基準報酬與波動度作簡化近似試算。")
-            approx_cagr = (
-                w_vec[0] * raw_spy["cagr"]
-                + w_vec[1] * (raw_spy["cagr"] * 0.8)
-                + w_vec[2] * 0.025
-                + w_vec[3] * (raw_spy["cagr"] * 0.7)
-                + w_vec[4] * 0.02
-            )
-            approx_vol = float(np.sqrt((w_vec[0] * raw_spy["vol"]) ** 2 + (w_vec[2] * 0.07) ** 2 + (w_vec[4] * 0.01) ** 2))
-            approx_sharpe = approx_cagr / approx_vol if approx_vol > 0 else 0.0
-            approx_mdd = -(approx_vol * 2.2)
+        cur_weights = [w_spy, w_vxus, w_ief, w_gld, w_shv]
+        m_custom = calc_custom_weights_metrics(cur_weights)
+        st.caption(
+            "已採用 `asset_returns.csv` 真實歷史日報酬與共變數計算。"
+            if m_custom["exact"]
+            else "未偵測到 `asset_returns.csv`，目前以基準報酬與波動度作簡化近似試算。"
+        )
 
         m_a, m_b, m_c, m_d = st.columns(4)
-        m_a.metric("年化報酬 (CAGR)", f"{approx_cagr:.2%}")
-        m_b.metric("年化波動度", f"{approx_vol:.2%}")
-        m_c.metric("夏普比率", f"{approx_sharpe:.2f}")
-        m_d.metric("最大回撤 (MDD)", f"{approx_mdd:.2%}")
+        m_a.metric("年化報酬 (CAGR)", f"{m_custom['cagr']:.2%}")
+        m_b.metric("年化波動度", f"{m_custom['vol']:.2%}")
+        m_c.metric("夏普比率", f"{m_custom['sharpe']:.2f}")
+        m_d.metric("最大回撤 (MDD)", f"{m_custom['mdd']:.2%}")
         st.caption(
             f"參考對齊：Robo 實測波動度 {raw_robo['vol']:.2%}、夏普 {raw_robo['sharpe']:.2f}；"
             "若自訂波動度明顯高於 Robo，建議搭配濾網或提高短債比重。"
         )
+
+        # 對照快照 A / B
+        s_col1, s_col2, s_col3, s_col4 = st.columns(4)
+        if s_col1.button("存為快照 A", use_container_width=True):
+            st.session_state["custom_snapshots"]["A"] = cur_weights
+            st.rerun()
+        if s_col2.button("存為快照 B", use_container_width=True):
+            st.session_state["custom_snapshots"]["B"] = cur_weights
+            st.rerun()
+        if s_col3.button("載入快照 A", disabled="A" not in st.session_state["custom_snapshots"], use_container_width=True):
+            wa = st.session_state["custom_snapshots"]["A"]
+            st.session_state.update({"cw_spy": wa[0], "cw_vxus": wa[1], "cw_ief": wa[2], "cw_gld": wa[3], "cw_shv": wa[4]})
+            st.rerun()
+        if s_col4.button("載入快照 B", disabled="B" not in st.session_state["custom_snapshots"], use_container_width=True):
+            wb = st.session_state["custom_snapshots"]["B"]
+            st.session_state.update({"cw_spy": wb[0], "cw_vxus": wb[1], "cw_ief": wb[2], "cw_gld": wb[3], "cw_shv": wb[4]})
+            st.rerun()
+
+        if st.session_state["custom_snapshots"]:
+            snap_rows = []
+            for label, w_list in st.session_state["custom_snapshots"].items():
+                ms = calc_custom_weights_metrics(w_list)
+                snap_rows.append({
+                    "快照": label,
+                    "SPY/VXUS/IEF/GLD/SHV": "/".join(map(str, w_list)),
+                    "CAGR": f"{ms['cagr']:.2%}",
+                    "波動度": f"{ms['vol']:.2%}",
+                    "夏普": f"{ms['sharpe']:.2f}",
+                    "MDD": f"{ms['mdd']:.2%}",
+                })
+            st.dataframe(pd.DataFrame(snap_rows), use_container_width=True, hide_index=True)
 
 # ==================== Tab 7: 稽核、參數與邊界（單層主視角＋折疊工具） ====================
 with tab_audit:
@@ -1046,6 +1126,29 @@ with tab_audit:
         "- **資安與法規限制：** 本 Demo 不蒐集姓名、身分證字號或券商帳號密碼；尚未通過實務投顧／券商法規認證，僅供課程研究與展示，非投資建議。"
     )
 
+    # 一鍵匯出簡報摘要包
+    rcp = st.session_state.get("dry_run_receipt")
+    rcp_line = (
+        f"{rcp['order_id']}（{rcp['profile']}，${rcp['amount_usd']:,.0f}，預估成本 ${rcp['est_cost_usd']:,.2f}）"
+        if rcp
+        else "尚未產生"
+    )
+    report_md = (
+        f"# 跨資產動態風險理財機器人 — 報告摘要（{APP_VERSION}）\n\n"
+        f"- 資料截至：{DATA_CUTOFF}\n"
+        f"- 目前風險分型：{st.session_state.get('risk_profile') or '未完成（預設穩健型）'}\n"
+        f"- Dry-run 模擬單：{rcp_line}\n"
+        f"- Robo_IVP_Trend：期末淨值 ${raw_robo['final']:,.2f}｜CAGR {raw_robo['cagr']:.2%}｜波動度 {raw_robo['vol']:.2%}｜夏普 {raw_robo['sharpe']:.2f}｜MDD {raw_robo['mdd']:.2%}\n"
+        f"- Fixed_60_40：期末淨值 ${raw_6040['final']:,.2f}｜CAGR {raw_6040['cagr']:.2%}｜波動度 {raw_6040['vol']:.2%}｜夏普 {raw_6040['sharpe']:.2f}｜MDD {raw_6040['mdd']:.2%}\n"
+        f"- SPY_Buy_Hold：期末淨值 ${raw_spy['final']:,.2f}｜CAGR {raw_spy['cagr']:.2%}｜波動度 {raw_spy['vol']:.2%}｜夏普 {raw_spy['sharpe']:.2f}｜MDD {raw_spy['mdd']:.2%}\n"
+    )
+    st.download_button(
+        "下載簡報與報告摘要包 (Markdown)",
+        report_md.encode("utf-8"),
+        file_name="robo_advisor_summary.md",
+        mime="text/markdown",
+    )
+
     with st.expander("交易紀錄稽核（Trades Audit）", expanded=False):
         src = st.radio(
             "選擇策略交易明細",
@@ -1053,6 +1156,7 @@ with tab_audit:
             horizontal=True,
         )
         t_df = trades_df.copy() if "Robo" in src else fixed_trades_df.copy()
+        t_df["_exec_dt"] = pd.to_datetime(t_df["exec_date"], errors="coerce")
 
         q_side = st.radio("快捷方向篩選", ["全部", "僅 BUY", "僅 SELL"], horizontal=True)
         col_a, col_b, col_c = st.columns(3)
@@ -1062,6 +1166,11 @@ with tab_audit:
         sel_side = col_b.multiselect("篩選買賣方向", ["BUY", "SELL"], default=default_sides)
         years_avail = sorted(t_df["exec_date"].astype(str).str[:4].unique().tolist())
         sel_years = col_c.multiselect("篩選年份", years_avail, default=years_avail)
+
+        valid_dts = t_df["_exec_dt"].dropna()
+        d_min = valid_dts.min().date() if not valid_dts.empty else date(2017, 1, 1)
+        d_max = valid_dts.max().date() if not valid_dts.empty else date(2026, 12, 31)
+        date_bounds = st.date_input("起訖日期篩選", value=(d_min, d_max), min_value=d_min, max_value=d_max)
         reason_kw = st.text_input("搜尋交易原因關鍵字（選填）", "")
 
         filtered = t_df[
@@ -1069,18 +1178,24 @@ with tab_audit:
             & t_df["side"].isin(sel_side)
             & t_df["exec_date"].astype(str).str[:4].isin(sel_years)
         ]
+        if isinstance(date_bounds, (tuple, list)) and len(date_bounds) == 2:
+            ds, de = date_bounds
+            filtered = filtered[
+                (filtered["_exec_dt"] >= pd.Timestamp(ds)) & (filtered["_exec_dt"] <= pd.Timestamp(de))
+            ]
         if reason_kw.strip():
             filtered = filtered[filtered["reason"].astype(str).str.contains(reason_kw.strip(), case=False, na=False)]
 
+        filtered_out = filtered.drop(columns=["_exec_dt"], errors="ignore")
         st.write(
-            f"目前顯示：**{len(filtered)}** 筆交易 ｜ "
-            f"區間交易成本（手續費＋滑價）總計：**${filtered['fee_tax'].sum():,.2f}**"
+            f"目前顯示：**{len(filtered_out)}** 筆交易 ｜ "
+            f"區間交易成本（手續費＋滑價）總計：**${filtered_out['fee_tax'].sum():,.2f}**"
         )
         st.caption("成本口徑說明：`fee_tax` 欄位為手續費（0.05%）與滑價（0.05%）合計估算，已包含滑價。")
-        st.dataframe(filtered, use_container_width=True, hide_index=True, height=400)
+        st.dataframe(filtered_out, use_container_width=True, hide_index=True, height=400)
         st.download_button(
             "下載篩選後的交易紀錄 CSV",
-            filtered.to_csv(index=False).encode("utf-8-sig"),
+            filtered_out.to_csv(index=False).encode("utf-8-sig"),
             file_name="filtered_trades.csv",
             mime="text/csv",
         )
