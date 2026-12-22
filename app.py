@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.5-roadmap-verified"
+APP_VERSION = "v3.6-ssot-aligned"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -73,6 +73,12 @@ ASSET_COLORS = {
     "IEF": "#0D9488",
     "GLD": "#D97706",
     "SHV": "#64748B",
+}
+
+PLOTLY_CONFIG = {
+    "scrollZoom": False,
+    "displayModeBar": True,
+    "modeBarButtonsToRemove": ["select2d", "lasso2d"],
 }
 
 st.set_page_config(
@@ -508,6 +514,7 @@ def calc_custom_weights_metrics(w_pct: list[int]) -> dict:
 def render_donut_chart(weight_dict: dict, title: str):
     if not HAS_PLOTLY or go is None:
         st.bar_chart(pd.Series(weight_dict, name="權重 (%)"), height=260)
+        st.caption("提示：目前為原生長條圖降級模式；不支援滾輪縮放。")
         return
     labels = [TICKER_NAMES.get(k, k) for k in weight_dict.keys()]
     values = list(weight_dict.values())
@@ -532,7 +539,8 @@ def render_donut_chart(weight_dict: dict, title: str):
         legend=dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5),
         paper_bgcolor="rgba(0,0,0,0)",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
+    st.caption("已停用滾輪縮放；若誤觸縮放，請雙擊圖表或點右上工具列 Reset axes 還原。")
 
 
 def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
@@ -573,7 +581,7 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#FFFFFF",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
 
 
 def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
@@ -645,11 +653,12 @@ def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#FFFFFF",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
 
 
 def render_plotly_weights(w_df: pd.DataFrame):
     w_df = w_df.copy()
+    # 若 weights_history.csv 僅含 4 檔或未含 SHV，補齊殘差至 100%，確保堆疊圖與 0–100% 標題一致
     if "SHV" not in w_df.columns:
         w_df["SHV"] = (100.0 - w_df.sum(axis=1)).clip(lower=0.0)
     if not HAS_PLOTLY or go is None:
@@ -674,42 +683,81 @@ def render_plotly_weights(w_df: pd.DataFrame):
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#FFFFFF",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
 
 
-def build_roadmap_table(roadmap_df: pd.DataFrame | None, base_cost_fallback: float) -> pd.DataFrame:
+def enrich_with_trade_cost_cols(
+    df: pd.DataFrame,
+    base_trades: int,
+    base_cost: float,
+    fallback_note: str,
+) -> pd.DataFrame:
+    out = df.copy()
+    if "trades_count" in out.columns and "交易筆數" not in out.columns:
+        out["交易筆數"] = out["trades_count"]
+    elif "交易筆數" not in out.columns:
+        out["交易筆數"] = f"基準 {base_trades:,}（未單獨回測）"
+
+    if "total_cost_usd" in out.columns and "累計成本" not in out.columns:
+        out["累計成本"] = out["total_cost_usd"].apply(lambda x: f"${float(x):,.0f}")
+    elif "累計成本" not in out.columns:
+        out["累計成本"] = f"基準 ${base_cost:,.0f}（未單獨回測）"
+
+    if "口徑註記" not in out.columns:
+        out["口徑註記"] = fallback_note
+    return out
+
+
+def build_roadmap_table(
+    roadmap_df: pd.DataFrame | None,
+    ssot_trades: int,
+    ssot_cost: float,
+    ssot_cagr: float,
+    ssot_sharpe: float,
+    ssot_mdd: float,
+    align_baseline_to_ssot: bool,
+) -> pd.DataFrame:
     if roadmap_df is not None and not roadmap_df.empty:
         base = roadmap_df.iloc[0]
 
         def p_pct(val) -> float:
             return float(str(val).replace("%", "").strip())
 
-        b_cagr = p_pct(base["net_cagr"])
-        b_mdd = p_pct(base["max_dd"])
-        b_sh = float(base["sharpe"])
+        b_cagr_csv = p_pct(base["net_cagr"])
+        b_mdd_csv = p_pct(base["max_dd"])
+        b_sh_csv = float(base["sharpe"])
         b_oos = float(base["oos_sharpe"])
         b_wf = p_pct(base["wf_8win_pass"])
 
+        b_cagr_ref = ssot_cagr * 100.0 if align_baseline_to_ssot else b_cagr_csv
+        b_mdd_ref = ssot_mdd * 100.0 if align_baseline_to_ssot else b_mdd_csv
+        b_sh_ref = ssot_sharpe if align_baseline_to_ssot else b_sh_csv
+
         rows = []
         for idx, r in roadmap_df.iterrows():
-            cagr = p_pct(r["net_cagr"])
-            mdd = p_pct(r["max_dd"])
-            sh = float(r["sharpe"])
+            cagr_val = ssot_cagr * 100.0 if (idx == 0 and align_baseline_to_ssot) else p_pct(r["net_cagr"])
+            mdd_val = ssot_mdd * 100.0 if (idx == 0 and align_baseline_to_ssot) else p_pct(r["max_dd"])
+            sh_val = ssot_sharpe if (idx == 0 and align_baseline_to_ssot) else float(r["sharpe"])
+            trades_val = ssot_trades if (idx == 0 and align_baseline_to_ssot) else int(r["trades_count"])
+            cost_val = ssot_cost if (idx == 0 and align_baseline_to_ssot) else float(r["total_cost_usd"])
             oos = float(r["oos_sharpe"])
             wf = p_pct(r["wf_8win_pass"])
 
-            c1 = (cagr > b_cagr) or (sh > b_sh)
-            c2 = mdd >= (b_mdd - 1.0)
+            c1 = (cagr_val > b_cagr_ref) or (sh_val > b_sh_ref)
+            c2 = mdd_val >= (b_mdd_ref - 1.0)
             c3 = oos >= b_oos
             c4 = wf >= b_wf
             passed = c1 and c2 and c3 and c4
 
             if idx == 0:
-                verdict = "主線錨點"
+                verdict = "主線錨點（SSOT 對齊）" if align_baseline_to_ssot else "主線錨點（CSV 原始口徑）"
+                scope = "全站 SSOT（trades.csv / nav_comparison.csv）" if align_baseline_to_ssot else "外部 Roadmap CSV（與全站有口徑差）"
             elif "Ablation" in str(r["candidate"]):
                 verdict = "拆解對照（不直接升主線）"
+                scope = "外部 Roadmap CSV"
             elif passed:
                 verdict = "四項全過 → 建議採用"
+                scope = "外部 Roadmap CSV"
             else:
                 missing = [
                     lbl
@@ -717,15 +765,17 @@ def build_roadmap_table(roadmap_df: pd.DataFrame | None, base_cost_fallback: flo
                     if not ok
                 ]
                 verdict = f"未過關（缺：{','.join(missing)}）"
+                scope = "外部 Roadmap CSV"
 
             rows.append({
                 "候選方案": r["candidate"],
-                "交易筆數": int(r["trades_count"]),
+                "口徑來源": scope,
+                "交易筆數": f"{trades_val:,}",
                 "年化換手": r["ann_turnover"],
-                "累計成本": f"${float(r['total_cost_usd']):,.0f}",
-                "淨 CAGR": r["net_cagr"],
-                "MDD": r["max_dd"],
-                "夏普": f"{sh:.2f}",
+                "累計成本": f"${cost_val:,.0f}",
+                "淨 CAGR": f"{cagr_val:.2f}%" if (idx == 0 and align_baseline_to_ssot) else r["net_cagr"],
+                "MDD": f"{mdd_val:.2f}%" if (idx == 0 and align_baseline_to_ssot) else r["max_dd"],
+                "夏普": f"{sh_val:.2f}",
                 "OOS 夏普": f"{oos:.2f}",
                 "WF 8窗": r["wf_8win_pass"],
                 "四項全過": "—" if idx == 0 else ("✅" if passed else "❌"),
@@ -735,39 +785,27 @@ def build_roadmap_table(roadmap_df: pd.DataFrame | None, base_cost_fallback: flo
 
     return pd.DataFrame([
         {
+            "優先序": "主線基準（SSOT）",
+            "候選方案": "Baseline v3.3 / Robo_IVP_Trend",
+            "口徑來源": "全站 SSOT",
+            "交易筆數": f"{ssot_trades:,}",
+            "年化換手": "以 trades.csv 核算",
+            "累計成本": f"${ssot_cost:,.0f}",
+            "淨 CAGR": f"{ssot_cagr:.2%}",
+            "MDD": f"{ssot_mdd:.2%}",
+            "夏普": f"{ssot_sharpe:.2f}",
+            "OOS 夏普": "待匯入",
+            "WF 8窗": "待匯入",
+            "四項全過": "—",
+            "判定": "主線錨點（請放入 iteration_roadmap.csv 比較候選）",
+        },
+        {
             "優先序": "第一優先（零風險增效）",
             "候選方案": "門檻 ±5% → ±8% 或季頻檢查",
+            "口徑來源": "待回測",
             "交易筆數": "待回測",
             "年化換手": "待回測",
-            "累計成本": f"基準 ${base_cost_fallback:,.0f} → 預期下降",
-            "淨 CAGR": "待回測",
-            "MDD": "待回測",
-            "夏普": "待回測",
-            "OOS 夏普": "待回測",
-            "WF 8窗": "待回測",
-            "四項全過": "—",
-            "判定": "請放入 iteration_roadmap.csv",
-        },
-        {
-            "優先序": "第二優先（小改邏輯）",
-            "候選方案": "SHV 上限 30% → 40%",
-            "交易筆數": "待回測",
-            "年化換手": "待回測",
-            "累計成本": "待回測",
-            "淨 CAGR": "待回測",
-            "MDD": "待回測",
-            "夏普": "待回測",
-            "OOS 夏普": "待回測",
-            "WF 8窗": "待回測",
-            "四項全過": "—",
-            "判定": "請放入 iteration_roadmap.csv",
-        },
-        {
-            "優先序": "第三優先（規則微調）",
-            "候選方案": "均線 120 日 → 200 日或漸進減碼",
-            "交易筆數": "待回測",
-            "年化換手": "待回測",
-            "累計成本": "待回測",
+            "累計成本": f"基準 ${ssot_cost:,.0f} → 預期下降",
             "淨 CAGR": "待回測",
             "MDD": "待回測",
             "夏普": "待回測",
@@ -862,18 +900,19 @@ vm_spy_s = vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["SPY_Buy_Hold"])
 vm_6040 = calc_metrics_raw(vm_6040_s)
 vm_spy = calc_metrics_raw(vm_spy_s)
 
+total_robo_trades = int(len(trades_df))
 total_robo_fee = float(trades_df["fee_tax"].sum()) if "fee_tax" in trades_df.columns else 0.0
 
 c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}", help="回測期間結束時的帳戶總淨值")
 c1.markdown('<div class="kpi-sub">截至 2026-11-30</div>', unsafe_allow_html=True)
 c2.metric("夏普比率", f"{raw_robo['sharpe']:.2f}", help="每承擔 1 單位總波動所換得的超額報酬，越高越穩")
-c2.markdown(f'<div class="kpi-sub">CAGR {raw_robo["cagr"]:.2%}（全站統一）</div>', unsafe_allow_html=True)
+c2.markdown(f'<div class="kpi-sub">CAGR {raw_robo["cagr"]:.2%}（全站 SSOT）</div>', unsafe_allow_html=True)
 c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌到谷底的最大跌幅，越接近 0% 代表跌幅越淺")
 c3.markdown('<div class="kpi-sub">抗跌優先</div>', unsafe_allow_html=True)
 c4.metric("MDD 修復時間", raw_robo["recovery_text"], help="最大回撤谷底回到前高所需的時間")
 c4.markdown('<div class="kpi-sub">谷底回前高</div>', unsafe_allow_html=True)
-c5.metric("總交易筆數", f"{len(trades_df):,} 筆", help="回測期間實際執行的買賣成交紀錄總數")
+c5.metric("總交易筆數", f"{total_robo_trades:,} 筆", help="回測期間實際執行的買賣成交紀錄總數")
 c5.markdown(f'<div class="kpi-sub">成本 ${total_robo_fee:,.0f}</div>', unsafe_allow_html=True)
 
 if raw_robo["cagr"] >= vm_6040["cagr"] and raw_robo["cagr"] >= vm_spy["cagr"]:
@@ -1217,6 +1256,7 @@ with tab_perf:
         st.subheader("五檔資產權重變化（堆疊面積圖，0–100%）")
         w_plot = weights_df.loc[str(date_range[0]):str(date_range[1])].resample("ME").last().fillna(0.0) * 100.0
         render_plotly_weights(w_plot)
+        st.caption("若原始 weights_history.csv 未含 SHV 欄，已自動以 `100% - 其餘資產總和` 補齊殘差，確保縱軸固定 0–100%。")
 
     st.divider()
     st.subheader("樣本內 vs 樣本外期間切分驗證（單一切分點：2017–2021 vs 2022–2026）")
@@ -1340,11 +1380,34 @@ with tab_stress:
 
     sort_sens = st.toggle("依夏普比率排序敏感度表", value=False)
     sens_show = sens_df.sort_values("Sharpe", ascending=False) if sort_sens and "Sharpe" in sens_df.columns else sens_df
-    st.dataframe(sens_show, use_container_width=True, hide_index=True)
+    sens_enriched = enrich_with_trade_cost_cols(
+        sens_show,
+        base_trades=total_robo_trades,
+        base_cost=total_robo_fee,
+        fallback_note="sensitivity_grid.csv 未附各格筆數／成本，先列全站 SSOT 基準對照",
+    )
+    st.dataframe(sens_enriched, use_container_width=True, hide_index=True)
 
     st.divider()
     st.subheader("分級迭代路線與驗證門檻（Roadmap｜四項全過才採用）")
-    roadmap_table_df = build_roadmap_table(roadmap_csv_df, total_robo_fee)
+    st.warning(
+        f"口徑提醒：全站 SSOT（`trades.csv` / `nav_comparison.csv`）為 **{total_robo_trades:,} 筆**、成本 **${total_robo_fee:,.0f}**、CAGR **{raw_robo['cagr']:.2%}**。"
+        "若外部 `iteration_roadmap.csv` 的 Baseline 為舊切分或不同成本口徑（例如 1,429 筆／$6,467／4.97%），請保持下方對齊開關開啟或於答辯時明確註明。"
+    )
+    align_ssot = st.toggle(
+        "將 Roadmap 第一列 Baseline 對齊全站 SSOT 口徑（建議開啟，避免與 KPI 卡衝突）",
+        value=True,
+        key="roadmap_align_ssot",
+    )
+    roadmap_table_df = build_roadmap_table(
+        roadmap_csv_df,
+        ssot_trades=total_robo_trades,
+        ssot_cost=total_robo_fee,
+        ssot_cagr=raw_robo["cagr"],
+        ssot_sharpe=raw_robo["sharpe"],
+        ssot_mdd=raw_robo["mdd"],
+        align_baseline_to_ssot=align_ssot,
+    )
     st.dataframe(roadmap_table_df, use_container_width=True, hide_index=True)
 
     st.caption(
@@ -1355,7 +1418,13 @@ with tab_stress:
     if ablation_df is not None and not ablation_df.empty:
         st.divider()
         st.subheader("策略拆解分析（Ablation Study）")
-        st.dataframe(ablation_df, use_container_width=True, hide_index=True)
+        ablation_enriched = enrich_with_trade_cost_cols(
+            ablation_df,
+            base_trades=total_robo_trades,
+            base_cost=total_robo_fee,
+            fallback_note="ablation_summary.csv 未附各組筆數／成本，先列全站 SSOT 基準對照",
+        )
+        st.dataframe(ablation_enriched, use_container_width=True, hide_index=True)
         st.caption(
             "拆解判讀：部分簡化組合在單一歷史樣本內表現高於完整策略，"
             "顯示現行規則在防集中度、避免單一訊號失靈與降低實務換手摩擦之間採取了保守取捨。"
