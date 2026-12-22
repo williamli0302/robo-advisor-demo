@@ -1,43 +1,106 @@
-# ==================== Tab 1: 投資人風險評估 ====================
-with tab_quiz:
-    st.subheader("投資人風險屬性問卷（10 題）")
-    st.caption("請依實際情況作答，總分 10～40 分，用來判斷較適合的資產配置風格。")
+from __future__ import annotations
 
-    questions = [
-        ("1. 你的預計投資期限？", ["1 年以內", "1～3 年", "3～5 年", "5 年以上"], 2),
-        ("2. 如果投資組合下跌 20%，你會怎麼做？", ["立即賣出", "賣出部分資產", "繼續持有", "考慮增加投資"], 2),
-        ("3. 你的投資經驗？", ["完全沒有經驗", "有定期定額經驗", "有股票及 ETF 投資經驗", "熟悉資產配置與風險管理"], 1),
-        ("4. 你的主要投資目標？", ["保本及資產穩定", "穩定累積財富", "長期資本增值", "追求較高投資報酬"], 1),
-        ("5. 你能接受的單年最大虧損幅度？", ["5% 以內", "10% 以內", "20% 以內", "超過 20% 也可以"], 1),
-        ("6. 你目前的收入或現金流穩定度？", ["不太穩定／無固定收入", "尚可，偶有波動", "穩定，能定期結餘", "非常穩定且有成長空間"], 2),
-        ("7. 扣除這筆投資後，你的緊急預備金足夠嗎？", ["不到 3 個月生活費", "約 3～6 個月生活費", "約 6～12 個月生活費", "超過 12 個月生活費"], 2),
-        ("8. 這筆預計投資金額佔你可投資總資產的比例？", ["超過 75%", "50%～75%", "25%～50%", "25% 以下"], 2),
-        ("9. 如果帳戶連續半年處於帳面虧損，你最可能的反應？", ["很焦慮，想全數出場", "有點擔心，會考慮減碼", "照原計畫持有或定期投入", "視為加碼機會"], 2),
-        ("10. 若策略波動較低，但長期報酬落後美股大盤，你能接受嗎？", ["完全無法接受", "不太能接受", "可以接受，只要跌得少", "非常認同，穩健優先"], 2),
+import json
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+BASE_DIR = Path(__file__).resolve().parent
+CANDIDATE_DIRS = [BASE_DIR, BASE_DIR / "outputs"]
+
+
+def resolve_data_dir() -> Path:
+    for d in CANDIDATE_DIRS:
+        if (d / "run_config.json").exists() and (d / "nav_comparison.csv").exists():
+            return d
+    return BASE_DIR
+
+
+def find_file(filename: str) -> Path | None:
+    """同時搜尋 repo 根目錄與 outputs/，避免檔案位置不一致導致漏讀。"""
+    for d in CANDIDATE_DIRS:
+        p = d / filename
+        if p.exists():
+            return p
+    return None
+
+
+DATA_DIR = resolve_data_dir()
+
+APP_VERSION = "v2.3"
+DATA_CUTOFF = "2026-11-30"
+REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
+
+st.set_page_config(page_title="跨資產理財機器人 Demo", layout="wide")
+
+st.title("跨資產動態風險理財機器人")
+st.caption(
+    f"IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡 "
+    f"（資料截至 {DATA_CUTOFF}｜{APP_VERSION}）"
+)
+
+
+@st.cache_data(ttl=60)
+def load_artifacts():
+    cfg_path = find_file("run_config.json")
+    nav_path = find_file("nav_comparison.csv")
+    trades_path = find_file("trades.csv")
+    fixed_trades_path = find_file("fixed_60_40_trades.csv")
+    stress_path = find_file("stress_periods.csv")
+    sens_path = find_file("sensitivity_grid.csv")
+
+    if not all([cfg_path, nav_path, trades_path, fixed_trades_path, stress_path, sens_path]):
+        raise FileNotFoundError("缺少核心必要檔案（run_config.json / nav_comparison.csv / trades.csv 等）。")
+
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    nav_df = pd.read_csv(nav_path, index_col=0, parse_dates=True)
+    trades_df = pd.read_csv(trades_path)
+    fixed_trades_df = pd.read_csv(fixed_trades_path)
+    stress_df = pd.read_csv(stress_path)
+    sens_df = pd.read_csv(sens_path)
+
+    optional_names = [
+        "ablation_summary.csv",
+        "oos_split.csv",
+        "weights_history.csv",
+        "walk_forward_summary.csv",
+        "walk_forward_nav.csv",
+        "asset_returns.csv",
     ]
+    paths = {name: find_file(name) for name in optional_names}
+    status = {name: (p is not None) for name, p in paths.items()}
 
-    total_score = 0
-    for q_text, options, default_idx in questions:
-        ans = st.radio(q_text, options, index=default_idx, key=f"quiz_{q_text[:2]}")
-        total_score += options.index(ans) + 1
+    ablation_df = pd.read_csv(paths["ablation_summary.csv"]) if paths["ablation_summary.csv"] else None
+    oos_df = pd.read_csv(paths["oos_split.csv"]) if paths["oos_split.csv"] else None
+    weights_df = (
+        pd.read_csv(paths["weights_history.csv"], index_col=0, parse_dates=True)
+        if paths["weights_history.csv"]
+        else None
+    )
+    wf_summary_df = (
+        pd.read_csv(paths["walk_forward_summary.csv"])
+        if paths["walk_forward_summary.csv"]
+        else None
+    )
+    wf_nav_df = (
+        pd.read_csv(paths["walk_forward_nav.csv"], index_col=0, parse_dates=True)
+        if paths["walk_forward_nav.csv"]
+        else None
+    )
+    asset_ret_df = (
+        pd.read_csv(paths["asset_returns.csv"], index_col=0, parse_dates=True)
+        if paths["asset_returns.csv"]
+        else None
+    )
+    return (
+        cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df,
+        ablation_df, oos_df, weights_df, wf_summary_df, wf_nav_df, asset_ret_df, status,
+    )
 
-    if st.button("完成風險評估"):
-        if total_score <= 19:
-            profile = "保守型"
-        elif total_score <= 30:
-            profile = "穩健型"
-        else:
-            profile = "積極型"
-        st.session_state["risk_profile"] = profile
-        st.session_state["risk_score"] = total_score
 
-    if st.session_state["risk_profile"]:
-        p = st.session_state["risk_profile"]
-        show_score = st.session_state.get("risk_score", total_score)
-        st.success(f"評估分數：{show_score} / 40 ｜ 你的風險屬性為：**{p}**")
-        if p == "保守型":
-            st.write("重視資產穩定、降低波動，建議以短債與公債為主，控制股票曝險。")
-        elif p == "穩健型":
-            st.write("追求報酬與風險平衡，適合搭配本專案跨資產動態風險配置。")
-        else:
-            st.write("能承受較大波動、追求長期成長，可提高全球股票比重並搭配動態濾網。")
+try:
+    (
+        cfg, nav_df, trades_df, fixed_trades_df, stress_df, sens_df,
+        ablation_df, oos_df, weights_df
