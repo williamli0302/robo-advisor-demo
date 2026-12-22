@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.1-stable"
+APP_VERSION = "v3.2-audit-ready"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -119,6 +119,15 @@ st.markdown(
         color: #FFFFFF;
         margin-right: 0.4rem;
         margin-top: 0.55rem;
+    }
+    .tab-purpose {
+        background: #F8FAFC;
+        border-left: 4px solid #164B8A;
+        padding: 0.55rem 0.85rem;
+        border-radius: 0 8px 8px 0;
+        color: #334155;
+        font-size: 0.9rem;
+        margin-bottom: 0.9rem;
     }
     div[data-testid="stMetric"] {
         background-color: #FFFFFF;
@@ -297,6 +306,7 @@ def calc_recovery_months(s: pd.Series) -> tuple[float | None, str]:
 
 
 def calc_metrics_raw(s: pd.Series) -> dict:
+    """單一真實來源（SSOT）：統一以交易日曆年化（252 天）計算 CAGR/波動/夏普，確保與敏感度表口徑一致。"""
     s = s.dropna()
     if len(s) < 2:
         return {
@@ -313,8 +323,7 @@ def calc_metrics_raw(s: pd.Series) -> dict:
             "worst_3y": 0.0,
         }
     dr = s.pct_change().dropna()
-    cal_yrs = (s.index[-1] - s.index[0]).days / 365.25
-    yrs = cal_yrs if cal_yrs > 0.05 else max(len(s) / 252.0, 1e-6)
+    yrs = max(len(s) / 252.0, 1e-6)
     base = float(s.iloc[0])
     final = float(s.iloc[-1])
     cagr = (final / base) ** (1.0 / yrs) - 1.0 if base > 0 else 0.0
@@ -484,10 +493,18 @@ def render_donut_chart(weight_dict: dict, title: str):
 
 
 def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
-    annual = df.resample("YE").last().pct_change().dropna() * 100.0
-    if annual.empty:
+    # 以最後一個交易日到各年底計算；2026 年僅涵蓋至 11 月底（DATA_CUTOFF）
+    yr_ends = df.resample("YE").last().dropna(how="all")
+    if len(yr_ends) < 2:
         return
-    annual.index = annual.index.year.astype(str)
+    annual = yr_ends.pct_change().dropna(how="all") * 100.0
+    idx_labels = []
+    for ts in annual.index:
+        if ts.year == 2026:
+            idx_labels.append("2026 (至11月底)")
+        else:
+            idx_labels.append(str(ts.year))
+    annual.index = idx_labels
     if not HAS_PLOTLY:
         st.bar_chart(annual, height=300)
         return
@@ -505,7 +522,7 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
                 y=annual[col],
                 name=label_map.get(col, col),
                 marker_color=palette.get(col),
-                text=[f"{v:+.1f}%" for v in annual[col]],
+                text=[f"{v:+.2f}%" if lbl.startswith("2026") else f"{v:+.1f}%" for lbl, v in zip(annual.index, annual[col])],
                 textposition="outside",
             )
         )
@@ -631,7 +648,7 @@ st.markdown(
     f"""
     <div class="hero-banner">
         <h1>跨資產動態風險理財機器人</h1>
-        <p>IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡</p>
+        <p>IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡（含等號觸發）</p>
         <div>
             <span class="status-pill">資料截至 {DATA_CUTOFF}</span>
             <span class="status-pill">{kyc_badge}</span>
@@ -655,7 +672,7 @@ with st.sidebar:
     st.write(f"**波動度窗期：** `{clean_cfg.get('vol_window', 60)}` 日")
     st.write(f"**均線濾網：** `{clean_cfg.get('ma_window', 120)}` 日（跌破減半轉 SHV）")
     st.write(f"**SHV 上限：** `{float(clean_cfg.get('max_shv_weight', 0.30)):.0%}`")
-    st.write(f"**再平衡門檻：** `±{float(clean_cfg.get('drift_threshold', 0.05)):.0%}`")
+    st.write(f"**再平衡門檻：** `±{float(clean_cfg.get('drift_threshold', 0.05)):.0%}`（含等號）")
     st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
 
     loaded_cnt = sum(1 for v in file_status.values() if v)
@@ -681,30 +698,30 @@ vm_spy_s = vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["SPY_Buy_Hold"])
 vm_6040 = calc_metrics_raw(vm_6040_s)
 vm_spy = calc_metrics_raw(vm_spy_s)
 
+total_robo_fee = float(trades_df["fee_tax"].sum()) if "fee_tax" in trades_df.columns else 0.0
+
 c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}", help="回測期間結束時的帳戶總淨值")
-c1.markdown('<div class="kpi-sub">九年半累積</div>', unsafe_allow_html=True)
+c1.markdown('<div class="kpi-sub">截至 2026-11-30</div>', unsafe_allow_html=True)
 c2.metric("夏普比率", f"{raw_robo['sharpe']:.2f}", help="每承擔 1 單位總波動所換得的超額報酬，越高越穩")
-c2.markdown('<div class="kpi-sub">風險調整效率</div>', unsafe_allow_html=True)
+c2.markdown(f'<div class="kpi-sub">CAGR {raw_robo["cagr"]:.2%}（全站統一）</div>', unsafe_allow_html=True)
 c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌到谷底的最大跌幅，越接近 0% 代表跌幅越淺")
 c3.markdown('<div class="kpi-sub">抗跌優先</div>', unsafe_allow_html=True)
 c4.metric("MDD 修復時間", raw_robo["recovery_text"], help="最大回撤谷底回到前高所需的時間")
 c4.markdown('<div class="kpi-sub">谷底回前高</div>', unsafe_allow_html=True)
-c5.metric("總交易筆數", f"{len(trades_df)} 筆", help="回測期間實際執行的買賣成交紀錄總數")
-c5.markdown('<div class="kpi-sub">含 0.10% 成本</div>', unsafe_allow_html=True)
+c5.metric("總交易筆數", f"{len(trades_df):,} 筆", help="回測期間實際執行的買賣成交紀錄總數")
+c5.markdown(f'<div class="kpi-sub">成本 ${total_robo_fee:,.0f}</div>', unsafe_allow_html=True)
 
 if raw_robo["cagr"] >= vm_6040["cagr"] and raw_robo["cagr"] >= vm_spy["cagr"]:
     vm_verdict = (
-        f"在同波動度縮放基準下（對齊 Robo 年化波動度 {raw_robo['vol']:.2%}），"
-        f"Robo（CAGR {raw_robo['cagr']:.2%}、夏普 {raw_robo['sharpe']:.2f}）"
-        f"高於縮放後的 60/40（{vm_6040['cagr']:.2%} / {vm_6040['sharpe']:.2f}）"
+        f"在同波動度縮放基準下（對齊 Robo 年化波動度 {raw_robo['vol']:.2%}、CAGR {raw_robo['cagr']:.2%}），"
+        f"Robo（夏普 {raw_robo['sharpe']:.2f}）高於縮放後的 60/40（{vm_6040['cagr']:.2%} / {vm_6040['sharpe']:.2f}）"
         f"與 SPY（{vm_spy['cagr']:.2%} / {vm_spy['sharpe']:.2f}）。"
     )
 else:
     vm_verdict = (
-        f"在同波動度縮放基準下（對齊 Robo 年化波動度 {raw_robo['vol']:.2%}），"
-        f"Robo（CAGR {raw_robo['cagr']:.2%}、夏普 {raw_robo['sharpe']:.2f}）"
-        f"低於縮放後的 60/40（{vm_6040['cagr']:.2%} / {vm_6040['sharpe']:.2f}）"
+        f"在同波動度縮放基準下（對齊 Robo 年化波動度 {raw_robo['vol']:.2%}、CAGR {raw_robo['cagr']:.2%}），"
+        f"Robo（夏普 {raw_robo['sharpe']:.2f}）低於縮放後的 60/40（{vm_6040['cagr']:.2%} / {vm_6040['sharpe']:.2f}）"
         f"與 SPY（{vm_spy['cagr']:.2%} / {vm_spy['sharpe']:.2f}）。"
     )
 
@@ -712,8 +729,8 @@ with st.container(border=True):
     col_sum, col_donut, col_cta = st.columns([3.1, 1.8, 1.15], gap="medium")
     with col_sum:
         st.markdown(
-            f"**投資建議摘要：** {vm_verdict}"
-            "完整策略保留 SHV 30% 上限與 ±5% 門檻，主要是為了控管集中度、避免頻繁換手摩擦並維持規則紀律。\n\n"
+            f"**投資建議摘要：** {vm_verdict} "
+            "完整策略保留 SHV 30% 上限與 ±5% 門檻（含等號），主要是為了控管集中度、避免頻繁換手摩擦並維持規則紀律。\n\n"
             "- **適合誰：** 重視回撤控管、能接受報酬低於大盤、希望降低震盪期間情緒干擾的投資人。\n"
             "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上最大回撤的投資人。"
         )
@@ -738,6 +755,7 @@ tab_quiz, tab_rec, tab_perf, tab_stress, tab_sim, tab_custom, tab_audit = st.tab
 
 # ==================== Tab 1: 風險評估 ====================
 with tab_quiz:
+    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>透過 10 題風險問卷計算客戶承受度並對應目標配置，作為後續再平衡與下單預覽的基準。</div>', unsafe_allow_html=True)
     st.subheader("投資人風險屬性問卷（10 題）")
     st.caption("請依實際情況作答，總分 10～40 分；展示時也可使用快捷鍵一秒套用示範。")
 
@@ -792,6 +810,7 @@ with tab_quiz:
 
 # ==================== Tab 2: 配置、再平衡監控與模擬下單 ====================
 with tab_rec:
+    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>檢視目標配置、用 ±5%（含等號）門檻監控持倉偏離，並產生模擬委託單預覽。</div>', unsafe_allow_html=True)
     st.subheader("個人化配置與帳戶健康度")
     profile = st.session_state["risk_profile"] or "穩健型"
     rec_w = REC_MAP[profile]
@@ -803,7 +822,7 @@ with tab_rec:
     with col_rc2:
         st.info(
             "說明：此處權重為**靜態分型示範配置**，用於 KYC 對應；"
-            "實際回測引擎（`Robo_IVP_Trend`）會依 60 日逆波動率、120 日均線濾網與 ±5% 門檻動態調整。"
+            "實際回測引擎（`Robo_IVP_Trend`）會依 60 日逆波動率、120 日均線濾網與 ±5% 門檻（含等號）動態調整。"
         )
         st.dataframe(
             pd.DataFrame([{"資產類別": TICKER_NAMES[k], "代碼": k, "目標權重 (%)": v} for k, v in rec_w.items()]),
@@ -813,7 +832,7 @@ with tab_rec:
 
     st.divider()
     st.subheader("再平衡偏離監控（Drift Monitor｜模擬現有持倉）")
-    st.caption(f"當任一資產偏離目標權重達 **±{drift_thresh:.0f}%** 以上時，系統會建議執行再平衡以回復紀律。")
+    st.caption(f"判定規則：**|目前 - 目標| ≥ {drift_thresh:.1f}%（含等號）** 即觸發再平衡建議；例如剛好 -5.0% 會建議調整。")
 
     pending_drift = st.session_state.get("pending_drift_weights")
     if pending_drift is not None:
@@ -823,7 +842,7 @@ with tab_rec:
 
     acct_val = st.number_input("目前帳戶總市值 (USD)", min_value=1000, max_value=10000000, value=100000, step=5000, key="drift_acct_val")
 
-    dr_b1, dr_b2 = st.columns(2)
+    dr_b1, dr_b2, dr_b3 = st.columns(3)
     sample_drift = {
         "SPY": min(100, rec_w["SPY"] + 7),
         "VXUS": rec_w["VXUS"],
@@ -831,10 +850,20 @@ with tab_rec:
         "GLD": rec_w["GLD"],
         "SHV": max(0, rec_w["SHV"] - 2),
     }
+    edge_drift = {
+        "SPY": min(100, rec_w["SPY"] + 5),
+        "VXUS": rec_w["VXUS"],
+        "IEF": max(0, rec_w["IEF"] - 5),
+        "GLD": rec_w["GLD"],
+        "SHV": rec_w["SHV"],
+    }
     if dr_b1.button("載入偏離示範（SPY +7%）", use_container_width=True):
         queue_drift_weights(sample_drift, "已載入偏離示範")
         st.rerun()
-    if dr_b2.button("一鍵對齊目標配置", use_container_width=True):
+    if dr_b2.button("測試邊界等號（±5.0%）", use_container_width=True):
+        queue_drift_weights(edge_drift, "已載入 ±5.0% 邊界示範")
+        st.rerun()
+    if dr_b3.button("一鍵對齊目標配置", use_container_width=True):
         queue_drift_weights(rec_w, "已對齊目標配置")
         st.rerun()
 
@@ -861,9 +890,9 @@ with tab_rec:
         for tkr in ["SPY", "VXUS", "IEF", "GLD", "SHV"]:
             tgt = rec_w[tkr]
             cur = cur_pcts[tkr]
-            diff_pct = cur - tgt
+            diff_pct = float(cur - tgt)
             trade_usd = (tgt - cur) / 100.0 * acct_val
-            flag = abs(diff_pct) >= drift_thresh
+            flag = (abs(diff_pct) + 1e-9) >= drift_thresh
             if flag:
                 need_rebal = True
                 est_rebal_cost += abs(trade_usd) * fee_slip_rate
@@ -873,14 +902,14 @@ with tab_rec:
                 "目標權重": f"{tgt}%",
                 "目前權重": f"{cur}%",
                 "偏離幅度": f"{diff_pct:+.1f}%",
-                "觸發門檻": "是（建議調整）" if flag else "否",
+                "觸發門檻 (≥5.0%)": "是（建議調整）" if flag else "否",
                 "建議動作": action,
                 "預估調整金額 ($)": round(trade_usd, 0),
             })
         if need_rebal:
-            st.warning(f"偵測到偏離超過 ±{drift_thresh:.0f}% 門檻，預估再平衡成本約 **${est_rebal_cost:,.2f}**。")
+            st.warning(f"偵測到偏離 ≥ ±{drift_thresh:.1f}%（含等號），建議調整；預估再平衡成本約 **${est_rebal_cost:,.2f}**。")
         else:
-            st.success(f"所有資產偏離皆在 ±{drift_thresh:.0f}% 門檻內，目前**無需再平衡**，避免無謂交易成本。")
+            st.success(f"所有資產偏離皆嚴格小於 ±{drift_thresh:.1f}%，目前**無需再平衡**，避免無謂交易成本。")
         drift_df = pd.DataFrame(drift_rows)
         st.dataframe(drift_df, use_container_width=True, hide_index=True)
         st.download_button(
@@ -940,6 +969,7 @@ with tab_rec:
 
 # ==================== Tab 3: 回測績效與年度表現 ====================
 with tab_perf:
+    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>對照策略與基準在各區間的淨值、回撤、年度報酬、樣本內外切分與同波動度基準。</div>', unsafe_allow_html=True)
     st.subheader("互動式淨值 / 回撤曲線")
     all_strats = ["Robo_IVP_Trend", "Fixed_60_40", "SPY_Buy_Hold"]
     if has_ml_overlay and "Robo_ML_Regime" in ml_overlay_df.columns:
@@ -1020,6 +1050,7 @@ with tab_perf:
 
         st.divider()
         st.subheader("各年度報酬對照（Calendar Year Returns）")
+        st.caption(f"口徑說明：2026 年資料僅至 **{DATA_CUTOFF}**（11 月底），非完整年度，故幅度較低屬正常現象。")
         render_annual_returns_chart(combined_nav[valid_cols], label_map)
     else:
         st.warning("請至少勾選一項策略。")
@@ -1066,7 +1097,7 @@ with tab_perf:
             st.line_chart(joined_wf, height=300)
 
     st.divider()
-    st.subheader("同波動度基準比較（將基準每日報酬等比縮放至與 Robo 相同年化波動度）")
+    st.subheader("同波動度基準比較（將基準每日報酬等比縮放至與 Robo 相同年化波動度，CAGR 口徑全站同步）")
     vm_rows = []
     for name, m in [
         ("Robo_IVP_Trend（原策略）", raw_robo),
@@ -1090,11 +1121,29 @@ with tab_perf:
 
 # ==================== Tab 4: 壓力區間與拆解 ====================
 with tab_stress:
+    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>檢視歷史與假設極端情境抗跌度、參數敏感度、策略拆解，以及換手率改善研究框架。</div>', unsafe_allow_html=True)
     st.subheader("極端市場壓力區間拆解")
     periods = stress_df["Period"].unique().tolist()
     sel_period = st.radio("選擇壓力區間", ["全部"] + periods, horizontal=True)
     show_stress = stress_df if sel_period == "全部" else stress_df[stress_df["Period"] == sel_period]
     st.dataframe(show_stress, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.subheader("假設極端情境壓力測試（股債同跌 20% + 匯率貶 10%）")
+    st.caption("以目前 KYC 對應之目標配置試算方向性衝擊（假設台幣相對美元貶值 10%，即 USD/TWD 上升 10%）；不含動態切現金與避險調整。")
+    profile_stress = st.session_state["risk_profile"] or "穩健型"
+    w_stress = REC_MAP[profile_stress]
+    eq_w = (w_stress["SPY"] + w_stress["VXUS"]) / 100.0
+    bd_w = w_stress["IEF"] / 100.0
+    gld_w = w_stress["GLD"] / 100.0
+    shv_w = w_stress["SHV"] / 100.0
+    # 假設股債各 -20%、黃金 -5%、短債 0%（USD 口徑），再乘上匯率貶值 10%（TWD 口徑放大 1.10 倍）
+    usd_shock = eq_w * (-0.20) + bd_w * (-0.20) + gld_w * (-0.05) + shv_w * 0.0
+    twd_shock = (1.0 + usd_shock) * 1.10 - 1.0
+    s_c1, s_c2, s_c3 = st.columns(3)
+    s_c1.metric(f"{profile_stress} 假設衝擊 (USD)", f"{usd_shock:.2%}")
+    s_c2.metric(f"{profile_stress} 假設衝擊 (TWD，貶10%)", f"{twd_shock:.2%}")
+    s_c3.metric("對照：60/40 假設衝擊 (TWD)", f"{((1.0 - 0.20) * 1.10 - 1.0):.2%}")
 
     st.divider()
     st.subheader("參數敏感度互動查詢")
@@ -1120,6 +1169,16 @@ with tab_stress:
     sens_show = sens_df.sort_values("Sharpe", ascending=False) if sort_sens and "Sharpe" in sens_df.columns else sens_df
     st.dataframe(sens_show, use_container_width=True, hide_index=True)
 
+    st.divider()
+    st.subheader("換手率改善研究對照（門檻放寬／季頻檢查｜待回測驗證）")
+    st.caption("目前主線為 ±5% 門檻（含等號）與現行交易紀錄；下表為研究假設對照框架，實際數值需由回測腳本重跑填入，避免混用。")
+    turnover_study_df = pd.DataFrame([
+        {"方案": "現行基準（±5% 門檻）", "交易筆數": f"{len(trades_df):,} 筆", "累計成本": f"${total_robo_fee:,.0f}", "研究定位": "主線錨點（已實測）"},
+        {"方案": "放寬門檻（±8%）", "交易筆數": "待回測", "累計成本": "預期下降", "研究定位": "降低邊界換手摩擦"},
+        {"方案": "季頻檢查 + 門檻", "交易筆數": "待回測", "累計成本": "預期顯著下降", "研究定位": "測試訊號延遲代價"},
+    ])
+    st.dataframe(turnover_study_df, use_container_width=True, hide_index=True)
+
     if ablation_df is not None and not ablation_df.empty:
         st.divider()
         st.subheader("策略拆解分析（Ablation Study）")
@@ -1131,6 +1190,7 @@ with tab_stress:
 
 # ==================== Tab 5: 複利與蒙地卡羅 ====================
 with tab_sim:
+    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>模擬長期複利與蒙地卡羅區間，並檢視小額投入時固定成本與整股限制的拖累。</div>', unsafe_allow_html=True)
     st.subheader("互動式假設參數與蒙地卡羅區間模擬器")
     st.caption("採用等效月複利 (1+r)^(1/12)-1 換算；可切換扣除假設 2% 通膨之實質購買力。")
 
@@ -1270,8 +1330,26 @@ with tab_sim:
             f"歷史回測波動度 {raw_robo['vol']:.2%}、MDD {raw_robo['mdd']:.2%}，實際結果仍受市場順序與稅務影響。"
         )
 
+    st.divider()
+    st.subheader("真實資金規模敏感度（固定手續費與整股限制）")
+    st.caption("假設每次再平衡買進 5 檔 ETF，若券商有固定低消（例如每筆 $1 或電匯分攤），小額每月投入會被吃掉較高比例。")
+    size_rows = []
+    for amt in [500, 1000, 3000, 10000, 100000]:
+        pct_fee = amt * 0.0010
+        fixed_5_legs = 5.0  # 假設 5 檔各 $1 低消
+        eff_drag = (pct_fee + fixed_5_legs) / amt * 100.0
+        size_rows.append({
+            "單次投入規模 (USD)": f"${amt:,.0f}",
+            "比例成本 (0.10%)": f"${pct_fee:,.2f}",
+            "假設 5 腿低消 ($5)": f"${fixed_5_legs:,.2f}",
+            "單次成本占本金": f"{eff_drag:.2f}%",
+            "整股限制提醒": "需零股／碎股支援，否則現金殘留偏高" if amt < 3000 else "可較貼近目標權重",
+        })
+    st.dataframe(pd.DataFrame(size_rows), use_container_width=True, hide_index=True)
+
 # ==================== Tab 6: 自訂投資組合 ====================
 with tab_custom:
+    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>自行調整五檔資產權重，試算歷史報酬／風險並與 Robo 基準及快照 A/B 對照。</div>', unsafe_allow_html=True)
     st.subheader("自訂投資組合（權重試算與快照對照）")
 
     pending_w = st.session_state.get("pending_custom_weights")
@@ -1375,6 +1453,31 @@ with tab_custom:
 
 # ==================== Tab 7: 稽核、合規與報告 ====================
 with tab_audit:
+    st.markdown('<div class="tab-purpose"><strong>這頁在幹嘛：</strong>查看方法論與合規邊界、商業產品定位對照、匯出報告，並稽核逐筆交易與成本。</div>', unsafe_allow_html=True)
+    st.subheader("商業產品正面對照（定位說明）")
+    bench_prod_df = pd.DataFrame([
+        {
+            "維度": "核心機制",
+            "Betterment（海外商用）": "風險分型目標配置 + 自動再平衡／稅損收割",
+            "阿爾發投顧（台灣商用）": "目標導向配置 + 定期再平衡與在地化服務",
+            "本專案（IVP + 120MA）": "逆波動率加權 + 120 日均線濾網 + SHV 30% 上限",
+        },
+        {
+            "維度": "收費與透明度",
+            "Betterment（海外商用）": "年費制（依方案約 0.25% 起）",
+            "阿爾發投顧（台灣商用）": "平台／顧問費制（依合約揭露）",
+            "本專案（IVP + 120MA）": "回測模擬手續費＋滑價各 0.05%，逐筆可稽核",
+        },
+        {
+            "維度": "主要限制",
+            "Betterment（海外商用）": "跨境稅務與法規門檻",
+            "阿爾發投顧（台灣商用）": "策略規則較封閉、自訂彈性有限",
+            "本專案（IVP + 120MA）": "趨勢濾網換手較高，尚無實盤與投顧牌照",
+        },
+    ])
+    st.dataframe(bench_prod_df, use_container_width=True, hide_index=True)
+
+    st.divider()
     st.subheader("方法論、假設與客戶保護")
     wf_note = (
         "已載入滾動 Walk-Forward 輸出表並於回測分頁呈現。"
@@ -1389,7 +1492,7 @@ with tab_audit:
     st.markdown(
         f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
         "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
-        "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
+        "- **再平衡門檻：** 依設定之偏離門檻（`±5%`，含等號）檢視是否調整，控制換手率。\n"
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
         "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`（交易稽核總額已含滑價）；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
         f"- **驗證範圍：** {wf_note}\n"
@@ -1401,7 +1504,7 @@ with tab_audit:
     st.markdown(
         "- **風險與適合度前置：** 進入系統後先引導 10 題風險評估並標註「適合誰／不適合誰」，降低誤用風險。\n"
         "- **成本與不利結果透明揭露：** 公開交易成本（含滑價）、樣本外表現、拆解分析與同波動度基準對照，不隱藏弱勢區間。\n"
-        "- **防過度交易與二次確認：** 採用 `±5%` 再平衡門檻控制換手；模擬委託清單需勾選確認才可產生，且**不連線任何真實券商**。\n"
+        "- **防過度交易與二次確認：** 採用 `±5%` 再平衡門檻（含等號）控制換手；模擬委託清單需勾選確認才可產生，且**不連線任何真實券商**。\n"
         "- **資安與法規限制：** 本 Demo 不蒐集姓名、身分證字號或券商帳號密碼；尚未通過實務投顧／券商法規認證，僅供課程研究與展示，非投資建議。"
     )
 
@@ -1453,10 +1556,10 @@ with tab_audit:
         use_container_width=True,
     )
 
-    with st.expander("交易紀錄稽核（Trades Audit）", expanded=False):
+    with st.expander(f"交易紀錄稽核（Trades Audit｜Robo 成本總計 ${total_robo_fee:,.0f}）", expanded=True):
         src = st.radio(
             "選擇策略交易明細",
-            [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"],
+            [f"Robo_IVP_Trend ({len(trades_df):,} 筆)", f"Fixed_60_40 ({len(fixed_trades_df):,} 筆)"],
             horizontal=True,
         )
         t_df = trades_df.copy() if "Robo" in src else fixed_trades_df.copy()
@@ -1491,9 +1594,10 @@ with tab_audit:
             filtered = filtered[filtered["reason"].astype(str).str.contains(reason_kw.strip(), case=False, na=False)]
 
         filtered_out = filtered.drop(columns=["_exec_dt"], errors="ignore")
+        fee_sum = float(filtered_out["fee_tax"].sum()) if "fee_tax" in filtered_out.columns else 0.0
         st.write(
-            f"目前顯示：**{len(filtered_out)}** 筆交易 ｜ "
-            f"區間交易成本（手續費＋滑價）總計：**${filtered_out['fee_tax'].sum():,.2f}**"
+            f"目前顯示：**{len(filtered_out):,}** 筆交易 ｜ "
+            f"區間交易成本（手續費＋滑價）總計：**${fee_sum:,.0f}**"
         )
         st.caption("成本口徑說明：`fee_tax` 欄位為手續費（0.05%）與滑價（0.05%）合計估算，已包含滑價。")
         st.dataframe(filtered_out, use_container_width=True, hide_index=True, height=400)
