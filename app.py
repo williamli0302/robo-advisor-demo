@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.10"
+APP_VERSION = "v2.10.1"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -359,6 +359,10 @@ def clamp_date_range(start_d: date, end_d: date, min_d: date, max_d: date) -> tu
     return (s, e)
 
 
+def queue_custom_weights(w_list: list[int]):
+    st.session_state["pending_custom_weights"] = [int(x) for x in w_list]
+
+
 def calc_custom_weights_metrics(w_pct: list[int]) -> dict:
     w_vec = np.array(w_pct, dtype=float) / 100.0
     cols_5 = ["SPY", "VXUS", "IEF", "GLD", "SHV"]
@@ -469,6 +473,8 @@ if "dry_run_receipt" not in st.session_state:
     st.session_state["dry_run_receipt"] = None
 if "custom_snapshots" not in st.session_state:
     st.session_state["custom_snapshots"] = {}
+if "pending_custom_weights" not in st.session_state:
+    st.session_state["pending_custom_weights"] = None
 
 missing_opt = [k for k, ok in file_status.items() if not ok and k != "ml_regime_overlay.csv"]
 if missing_opt:
@@ -692,7 +698,6 @@ with tab_perf:
     if "perf_date_range" not in st.session_state:
         st.session_state["perf_date_range"] = (min_date, max_date)
 
-    # 快速區間按鈕（上台秒切）
     q_cols = st.columns(6)
     quick_presets = [
         ("全部", (min_date, max_date)),
@@ -1002,15 +1007,25 @@ with tab_sim:
 with tab_custom:
     st.subheader("自訂投資組合（權重試算與歷史指標比較）")
 
+    # 必須在 st.slider 建立前套用待更新權重，避免 StreamWidgetAlreadyInstantiatedError
+    pending_w = st.session_state.get("pending_custom_weights")
+    if pending_w is not None and len(pending_w) == 5:
+        st.session_state["cw_spy"] = pending_w[0]
+        st.session_state["cw_vxus"] = pending_w[1]
+        st.session_state["cw_ief"] = pending_w[2]
+        st.session_state["cw_gld"] = pending_w[3]
+        st.session_state["cw_shv"] = pending_w[4]
+        st.session_state["pending_custom_weights"] = None
+
     p_col1, p_col2, p_col3, p_col4 = st.columns(4)
     if p_col1.button("套用保守範本", use_container_width=True):
-        st.session_state.update({"cw_spy": 15, "cw_vxus": 10, "cw_ief": 35, "cw_gld": 15, "cw_shv": 25})
+        queue_custom_weights([15, 10, 35, 15, 25])
         st.rerun()
     if p_col2.button("套用穩健範本", use_container_width=True):
-        st.session_state.update({"cw_spy": 35, "cw_vxus": 15, "cw_ief": 25, "cw_gld": 10, "cw_shv": 15})
+        queue_custom_weights([35, 15, 25, 10, 15])
         st.rerun()
     if p_col3.button("套用積極範本", use_container_width=True):
-        st.session_state.update({"cw_spy": 50, "cw_vxus": 25, "cw_ief": 10, "cw_gld": 10, "cw_shv": 5})
+        queue_custom_weights([50, 25, 10, 10, 5])
         st.rerun()
     if p_col4.button("按比例正規化為 100%", use_container_width=True):
         vals = [
@@ -1024,13 +1039,7 @@ with tab_custom:
         if s_val > 0:
             scaled = [int(round(v * 100.0 / s_val)) for v in vals]
             scaled[0] += 100 - sum(scaled)
-            st.session_state.update({
-                "cw_spy": scaled[0],
-                "cw_vxus": scaled[1],
-                "cw_ief": scaled[2],
-                "cw_gld": scaled[3],
-                "cw_shv": scaled[4],
-            })
+            queue_custom_weights(scaled)
             st.rerun()
 
     col_w1, col_w2, col_w3, col_w4, col_w5 = st.columns(5)
@@ -1063,7 +1072,6 @@ with tab_custom:
             "若自訂波動度明顯高於 Robo，建議搭配濾網或提高短債比重。"
         )
 
-        # 對照快照 A / B
         s_col1, s_col2, s_col3, s_col4 = st.columns(4)
         if s_col1.button("存為快照 A", use_container_width=True):
             st.session_state["custom_snapshots"]["A"] = cur_weights
@@ -1072,12 +1080,10 @@ with tab_custom:
             st.session_state["custom_snapshots"]["B"] = cur_weights
             st.rerun()
         if s_col3.button("載入快照 A", disabled="A" not in st.session_state["custom_snapshots"], use_container_width=True):
-            wa = st.session_state["custom_snapshots"]["A"]
-            st.session_state.update({"cw_spy": wa[0], "cw_vxus": wa[1], "cw_ief": wa[2], "cw_gld": wa[3], "cw_shv": wa[4]})
+            queue_custom_weights(st.session_state["custom_snapshots"]["A"])
             st.rerun()
         if s_col4.button("載入快照 B", disabled="B" not in st.session_state["custom_snapshots"], use_container_width=True):
-            wb = st.session_state["custom_snapshots"]["B"]
-            st.session_state.update({"cw_spy": wb[0], "cw_vxus": wb[1], "cw_ief": wb[2], "cw_gld": wb[3], "cw_shv": wb[4]})
+            queue_custom_weights(st.session_state["custom_snapshots"]["B"])
             st.rerun()
 
         if st.session_state["custom_snapshots"]:
@@ -1126,7 +1132,6 @@ with tab_audit:
         "- **資安與法規限制：** 本 Demo 不蒐集姓名、身分證字號或券商帳號密碼；尚未通過實務投顧／券商法規認證，僅供課程研究與展示，非投資建議。"
     )
 
-    # 一鍵匯出簡報摘要包
     rcp = st.session_state.get("dry_run_receipt")
     rcp_line = (
         f"{rcp['order_id']}（{rcp['profile']}，${rcp['amount_usd']:,.0f}，預估成本 ${rcp['est_cost_usd']:,.2f}）"
