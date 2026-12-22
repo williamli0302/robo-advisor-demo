@@ -28,7 +28,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.6"
+APP_VERSION = "v2.7"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -280,20 +280,21 @@ else:
         f"與 SPY（{vm_spy['cagr']:.2%} / {vm_spy['sharpe']:.2f}）。"
     )
 
-col_sum, col_cta = st.columns([4, 1])
-with col_sum:
-    st.markdown(
-        f"**研究結論：** {vm_verdict}"
-        "完整策略保留 SHV 30% 上限與 ±5% 門檻，主要是為了控管集中度、避免頻繁換手摩擦並維持規則紀律。\n\n"
-        "- **適合誰：** 重視回撤控管、能接受報酬低於大盤、希望降低震盪期間情緒干擾的投資人。\n"
-        "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上最大回撤的投資人。"
-    )
-with col_cta:
-    st.info("完成 10 題風險評估，取得個人化配置建議。")
-    if st.button("開始投資評估", use_container_width=True):
-        st.session_state["show_quiz_tip"] = True
-    if st.session_state["show_quiz_tip"]:
-        st.caption("請點選上方第一個分頁「風險評估」開始作答。")
+with st.container(border=True):
+    col_sum, col_cta = st.columns([4.2, 1.2], gap="medium")
+    with col_sum:
+        st.markdown(
+            f"**研究結論：** {vm_verdict}"
+            "完整策略保留 SHV 30% 上限與 ±5% 門檻，主要是為了控管集中度、避免頻繁換手摩擦並維持規則紀律。\n\n"
+            "- **適合誰：** 重視回撤控管、能接受報酬低於大盤、希望降低震盪期間情緒干擾的投資人。\n"
+            "- **不適合誰：** 追求極大化長期總報酬、且能承受 -25% 以上最大回撤的投資人。"
+        )
+    with col_cta:
+        st.info("完成 10 題風險評估，取得個人化配置建議。")
+        if st.button("開始投資評估", use_container_width=True):
+            st.session_state["show_quiz_tip"] = True
+        if st.session_state["show_quiz_tip"]:
+            st.caption("請點選上方第一個分頁「風險評估」開始作答。")
 
 tab_quiz, tab_rec, tab_perf, tab_stress, tab_sim, tab_custom, tab_audit = st.tabs([
     "風險評估",
@@ -693,12 +694,33 @@ with tab_custom:
         m_c.metric("夏普比率", f"{approx_sharpe:.2f}")
         m_d.metric("最大回撤 (MDD)", f"{approx_mdd:.2%}")
 
-# ==================== Tab 7: 稽核、參數與邊界 ====================
+# ==================== Tab 7: 稽核、參數與邊界（單層主視角＋折疊工具） ====================
 with tab_audit:
-    sub_trades, sub_cfg, sub_method = st.tabs(["交易紀錄稽核", "參數快照", "方法、假設與客戶保護"])
+    st.subheader("方法論、假設與客戶保護")
+    wf_note = (
+        "已載入滾動 Walk-Forward 輸出表並於回測分頁呈現。"
+        if has_walk_forward
+        else "目前僅提供單一切分點（2017–2021 vs 2022–2026）對照，尚未納入滾動 Walk-Forward 驗證輸出。"
+    )
+    st.markdown(
+        f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
+        "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
+        "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
+        "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
+        "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`（交易稽核總額已含滑價）；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
+        f"- **驗證範圍：** {wf_note}"
+    )
 
-    with sub_trades:
-        st.subheader("交易紀錄查詢與稽核（Trades Audit）")
+    st.divider()
+    st.subheader("客戶保護與系統邊界聲明")
+    st.markdown(
+        "- **風險與適合度前置：** 進入系統後先引導 10 題風險評估並標註「適合誰／不適合誰」，降低誤用風險。\n"
+        "- **成本與不利結果透明揭露：** 公開交易成本（含滑價）、樣本外表現、拆解分析與同波動度基準對照，不隱藏弱勢區間。\n"
+        "- **防過度交易與二次確認：** 採用 `±5%` 再平衡門檻控制換手；模擬委託清單需勾選確認才可產生，且**不連線任何真實券商**。\n"
+        "- **資安與法規限制：** 本 Demo 不蒐集姓名、身分證字號或券商帳號密碼；尚未通過實務投顧／券商法規認證，僅供課程研究與展示，非投資建議。"
+    )
+
+    with st.expander("交易紀錄稽核（Trades Audit）", expanded=False):
         src = st.radio(
             "選擇策略交易明細",
             [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"],
@@ -735,39 +757,13 @@ with tab_audit:
             mime="text/csv",
         )
 
-    with sub_cfg:
-        st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
+    with st.expander("執行參數快照（已過濾本機路徑、快取與隨機種子）", expanded=False):
         view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
         if view_mode == "JSON 結構":
             st.json(clean_cfg)
         else:
             cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
             st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
-
-    with sub_method:
-        st.subheader("方法論與假設揭露")
-        wf_note = (
-            "已載入滾動 Walk-Forward 輸出表並於回測分頁呈現。"
-            if has_walk_forward
-            else "目前僅提供單一切分點（2017–2021 vs 2022–2026）對照，尚未納入滾動 Walk-Forward 驗證輸出。"
-        )
-        st.markdown(
-            f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
-            "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
-            "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
-            "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
-            "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`（交易稽核總額已含滑價）；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
-            f"- **驗證範圍：** {wf_note}"
-        )
-
-        st.divider()
-        st.subheader("客戶保護與系統邊界聲明")
-        st.markdown(
-            "- **風險與適合度前置：** 進入系統後先引導 10 題風險評估並標註「適合誰／不適合誰」，降低誤用風險。\n"
-            "- **成本與不利結果透明揭露：** 公開交易成本（含滑價）、樣本外表現、拆解分析與同波動度基準對照，不隱藏弱勢區間。\n"
-            "- **防過度交易與二次確認：** 採用 `±5%` 再平衡門檻控制換手；模擬委託清單需勾選確認才可產生，且**不連線任何真實券商**。\n"
-            "- **資安與法規限制：** 本 Demo 不蒐集姓名、身分證字號或券商帳號密碼；尚未通過實務投顧／券商法規認證，僅供課程研究與展示，非投資建議。"
-        )
 
 st.divider()
 st.caption(
