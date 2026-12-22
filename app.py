@@ -6,6 +6,13 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+try:
+    import plotly.graph_objects as go
+    HAS_PLOTLY = True
+except Exception:
+    go = None
+    HAS_PLOTLY = False
+
 BASE_DIR = Path(__file__).resolve().parent
 CANDIDATE_DIRS = [BASE_DIR, BASE_DIR / "outputs"]
 
@@ -28,16 +35,79 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.7"
+APP_VERSION = "v2.8"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
 st.set_page_config(page_title="跨資產理財機器人 Demo", layout="wide")
 
-st.title("跨資產動態風險理財機器人")
-st.caption(
-    f"IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡 "
-    f"（資料截至 {DATA_CUTOFF}｜{APP_VERSION}）"
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 1.6rem;
+        padding-bottom: 2.5rem;
+        max-width: 1360px;
+    }
+    .hero-banner {
+        background: linear-gradient(135deg, #0F294A 0%, #1F5AA6 100%);
+        color: #FFFFFF;
+        padding: 1.25rem 1.5rem;
+        border-radius: 14px;
+        margin-bottom: 1rem;
+        box-shadow: 0 8px 24px rgba(15, 41, 74, 0.12);
+    }
+    .hero-banner h1 {
+        margin: 0 0 0.3rem 0;
+        font-size: 1.65rem;
+        font-weight: 700;
+        color: #FFFFFF;
+    }
+    .hero-banner p {
+        margin: 0;
+        font-size: 0.92rem;
+        color: rgba(255, 255, 255, 0.88);
+    }
+    div[data-testid="stMetric"] {
+        background-color: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 12px;
+        padding: 0.85rem 1rem;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    div[data-testid="stMetricLabel"] > div {
+        font-weight: 600;
+        color: #475569;
+    }
+    .kpi-sub {
+        margin-top: -0.45rem;
+        margin-bottom: 0.85rem;
+        font-size: 0.78rem;
+        color: #64748B;
+        text-align: center;
+    }
+    button[data-baseweb="tab"] {
+        border-radius: 8px 8px 0 0;
+        padding: 0.55rem 0.95rem;
+        font-weight: 600;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] {
+        background-color: #FFFFFF;
+        color: #1F5AA6;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown(
+    f"""
+    <div class="hero-banner">
+        <h1>跨資產動態風險理財機器人</h1>
+        <p>IVP 逆波動率加權 × 120 日均線趨勢濾網 × SHV 30% 上限 × ±5% 門檻再平衡（資料截至 {DATA_CUTOFF}｜{APP_VERSION}）</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
 
 
@@ -219,6 +289,50 @@ def effective_monthly_rate(cagr_pct: float) -> float:
     return (1.0 + cagr_pct / 100.0) ** (1.0 / 12.0) - 1.0
 
 
+def render_plotly_perf(df: pd.DataFrame, is_dd: bool, label_map: dict):
+    fig = go.Figure()
+    palette = {
+        "Robo_IVP_Trend": "#1F5AA6",
+        "Fixed_60_40": "#0F766E",
+        "SPY_Buy_Hold": "#D97706",
+    }
+    for col in df.columns:
+        y_vals = (df[col] / df[col].cummax() - 1.0) * 100.0 if is_dd else df[col]
+        fig.add_trace(
+            go.Scatter(
+                x=df.index,
+                y=y_vals,
+                mode="lines",
+                name=label_map.get(col, col),
+                line=dict(width=2.6 if col == "Robo_IVP_Trend" else 1.8, color=palette.get(col)),
+                fill="tozeroy" if is_dd and col == "Robo_IVP_Trend" else None,
+            )
+        )
+    stress_bands = [
+        ("2020-02-19", "2020-04-30", "rgba(239, 68, 68, 0.10)", "2020 疫情"),
+        ("2022-01-03", "2022-10-31", "rgba(245, 158, 11, 0.10)", "2022 升息"),
+    ]
+    for start_d, end_d, fill_c, txt in stress_bands:
+        if df.index.min() <= pd.Timestamp(end_d) and df.index.max() >= pd.Timestamp(start_d):
+            fig.add_vrect(
+                x0=start_d,
+                x1=end_d,
+                fillcolor=fill_c,
+                layer="below",
+                line_width=0,
+                annotation_text=txt,
+                annotation_position="top left",
+            )
+    fig.update_layout(
+        height=400,
+        hovermode="x unified",
+        margin=dict(l=12, r=12, t=28, b=12),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        yaxis_title="回撤幅度 (%)" if is_dd else "帳戶淨值 (USD)",
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+
 clean_cfg = sanitize_config(cfg)
 
 if "risk_profile" not in st.session_state:
@@ -260,10 +374,15 @@ vm_spy = calc_metrics_raw(vm_spy_s)
 
 c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Robo 期末淨值", f"${raw_robo['final']:,.2f}", help="回測期間結束時的帳戶總淨值")
+c1.markdown('<div class="kpi-sub">九年半累積</div>', unsafe_allow_html=True)
 c2.metric("夏普比率", f"{raw_robo['sharpe']:.2f}", help="每承擔 1 單位總波動所換得的超額報酬，越高越穩")
+c2.markdown('<div class="kpi-sub">風險調整效率</div>', unsafe_allow_html=True)
 c3.metric("最大回撤 (MDD)", f"{raw_robo['mdd']:.2%}", help="歷史高點跌到谷底的最大跌幅，越接近 0% 代表跌幅越淺")
+c3.markdown('<div class="kpi-sub">抗跌優先</div>', unsafe_allow_html=True)
 c4.metric("MDD 修復時間", raw_robo["recovery_text"], help="最大回撤谷底回到前高所需的時間")
+c4.markdown('<div class="kpi-sub">谷底回前高</div>', unsafe_allow_html=True)
 c5.metric("總交易筆數", f"{len(trades_df)} 筆", help="回測期間實際執行的買賣成交紀錄總數")
+c5.markdown('<div class="kpi-sub">含 0.10% 成本</div>', unsafe_allow_html=True)
 
 if raw_robo["cagr"] >= vm_6040["cagr"] and raw_robo["cagr"] >= vm_spy["cagr"]:
     vm_verdict = (
@@ -405,9 +524,18 @@ with tab_perf:
     min_date, max_date = nav_df.index.min().date(), nav_df.index.max().date()
     date_range = col_t3.slider("選擇檢視期間", min_value=min_date, max_value=max_date, value=(min_date, max_date))
 
+    label_map = {
+        "Robo_IVP_Trend": "Robo_IVP_Trend（本專案策略）",
+        "Fixed_60_40": "Fixed_60_40（固定股債再平衡）",
+        "SPY_Buy_Hold": "SPY_Buy_Hold（大盤買入持有）",
+    }
+
     if sel_strats:
         sub_nav = nav_df.loc[str(date_range[0]):str(date_range[1]), sel_strats]
-        if chart_mode == "淨值曲線":
+        is_dd = chart_mode == "回撤幅度 (%)"
+        if HAS_PLOTLY:
+            render_plotly_perf(sub_nav, is_dd=is_dd, label_map=label_map)
+        elif not is_dd:
             st.line_chart(sub_nav, height=380)
         else:
             dd_df = (sub_nav / sub_nav.cummax() - 1.0) * 100.0
@@ -415,11 +543,6 @@ with tab_perf:
 
         st.subheader("所選區間績效與抗跌指標比較表")
         comp_rows = []
-        label_map = {
-            "Robo_IVP_Trend": "Robo_IVP_Trend（本專案策略）",
-            "Fixed_60_40": "Fixed_60_40（固定股債再平衡）",
-            "SPY_Buy_Hold": "SPY_Buy_Hold（大盤買入持有）",
-        }
         for name in sel_strats:
             row = {"策略名稱": label_map[name]}
             row.update(format_metrics(calc_metrics_raw(sub_nav[name])))
