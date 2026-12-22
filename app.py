@@ -493,7 +493,6 @@ def render_donut_chart(weight_dict: dict, title: str):
 
 
 def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
-    # 以最後一個交易日到各年底計算；2026 年僅涵蓋至 11 月底（DATA_CUTOFF）
     yr_ends = df.resample("YE").last().dropna(how="all")
     if len(yr_ends) < 2:
         return
@@ -1137,7 +1136,6 @@ with tab_stress:
     bd_w = w_stress["IEF"] / 100.0
     gld_w = w_stress["GLD"] / 100.0
     shv_w = w_stress["SHV"] / 100.0
-    # 假設股債各 -20%、黃金 -5%、短債 0%（USD 口徑），再乘上匯率貶值 10%（TWD 口徑放大 1.10 倍）
     usd_shock = eq_w * (-0.20) + bd_w * (-0.20) + gld_w * (-0.05) + shv_w * 0.0
     twd_shock = (1.0 + usd_shock) * 1.10 - 1.0
     s_c1, s_c2, s_c3 = st.columns(3)
@@ -1336,7 +1334,7 @@ with tab_sim:
     size_rows = []
     for amt in [500, 1000, 3000, 10000, 100000]:
         pct_fee = amt * 0.0010
-        fixed_5_legs = 5.0  # 假設 5 檔各 $1 低消
+        fixed_5_legs = 5.0
         eff_drag = (pct_fee + fixed_5_legs) / amt * 100.0
         size_rows.append({
             "單次投入規模 (USD)": f"${amt:,.0f}",
@@ -1576,8 +1574,14 @@ with tab_audit:
 
         valid_dts = t_df["_exec_dt"].dropna()
         d_min = valid_dts.min().date() if not valid_dts.empty else date(2017, 1, 1)
-        d_max = valid_dts.max().date() if not valid_dts.empty else date(2026, 12, 31)
+        d_max = valid_dts.max().date() if not valid_dts.empty else date(2026, 11, 23)
+        if d_max < d_min:
+            d_max = d_min
         date_bounds = st.date_input("起訖日期篩選", value=(d_min, d_max), min_value=d_min, max_value=d_max)
+        st.caption(
+            f"日期說明：預設迄日為交易紀錄最後交易日（{d_max.isoformat()}），"
+            f"與淨值資料截至日（{DATA_CUTOFF}）差約一週屬正常現象（最後一週未觸發再平衡）。"
+        )
         reason_kw = st.text_input("搜尋交易原因關鍵字（選填）", "")
 
         filtered = t_df[
