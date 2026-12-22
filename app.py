@@ -28,7 +28,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.5"
+APP_VERSION = "v2.6"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -223,6 +223,8 @@ clean_cfg = sanitize_config(cfg)
 
 if "risk_profile" not in st.session_state:
     st.session_state["risk_profile"] = None
+if "risk_score" not in st.session_state:
+    st.session_state["risk_score"] = None
 if "show_quiz_tip" not in st.session_state:
     st.session_state["show_quiz_tip"] = False
 
@@ -291,21 +293,19 @@ with col_cta:
     if st.button("開始投資評估", use_container_width=True):
         st.session_state["show_quiz_tip"] = True
     if st.session_state["show_quiz_tip"]:
-        st.caption("請點選上方第一個分頁「投資人風險評估」開始作答。")
+        st.caption("請點選上方第一個分頁「風險評估」開始作答。")
 
-tab_quiz, tab_rec, tab_perf, tab_stress, tab_sim, tab_custom, tab_trades, tab_cfg, tab_method = st.tabs([
-    "投資人風險評估",
-    "個人化投資建議",
-    "回測績效與曲線",
-    "壓力區間與敏感度",
-    "互動參數模擬",
+tab_quiz, tab_rec, tab_perf, tab_stress, tab_sim, tab_custom, tab_audit = st.tabs([
+    "風險評估",
+    "投資建議與模擬單",
+    "回測績效與驗證",
+    "壓力區間與拆解",
+    "複利與蒙地卡羅",
     "自訂投資組合",
-    "交易紀錄稽核",
-    "參數快照 (JSON)",
-    "方法與假設",
+    "稽核、參數與邊界",
 ])
 
-# ==================== Tab 1: 投資人風險評估（10 題） ====================
+# ==================== Tab 1: 風險評估（10 題） ====================
 with tab_quiz:
     st.subheader("投資人風險屬性問卷（10 題）")
     st.caption("請依實際情況作答，總分 10～40 分，用來判斷較適合的資產配置風格。")
@@ -324,8 +324,8 @@ with tab_quiz:
     ]
 
     total_score = 0
-    for q_text, options, default_idx in questions:
-        ans = st.radio(q_text, options, index=default_idx, key=f"quiz_{q_text[:2]}")
+    for idx, (q_text, options, default_idx) in enumerate(questions, start=1):
+        ans = st.radio(q_text, options, index=default_idx, key=f"quiz_q_{idx}")
         total_score += options.index(ans) + 1
 
     if st.button("完成風險評估"):
@@ -349,15 +349,15 @@ with tab_quiz:
         else:
             st.write("能承受較大波動、追求長期成長，可提高全球股票比重並搭配動態濾網。")
 
-# ==================== Tab 2: 個人化投資建議 + 模擬委託預覽 (Dry-run) ====================
+# ==================== Tab 2: 投資建議與模擬委託預覽 (Dry-run) ====================
 with tab_rec:
     st.subheader("個人化投資建議")
     has_assessed = st.session_state["risk_profile"] is not None
     profile = st.session_state["risk_profile"] or "穩健型"
     if has_assessed:
-        st.caption(f"依您的風險評估結果：**{profile}**（可至「投資人風險評估」分頁重新測驗）")
+        st.caption(f"依您的風險評估結果：**{profile}**（可至「風險評估」分頁重新測驗）")
     else:
-        st.caption("預設範例：穩健型（尚未完成風險評估；可先至「投資人風險評估」分頁作答以產生個人化結果）")
+        st.caption("預設範例：穩健型（尚未完成風險評估；可先至「風險評估」分頁作答以產生個人化結果）")
 
     rec_map = {
         "保守型": {"SPY": 15, "VXUS": 10, "IEF": 35, "GLD": 15, "SHV": 25},
@@ -372,30 +372,29 @@ with tab_rec:
     )
     st.bar_chart(pd.Series(rec_w, name="建議權重 (%)"))
 
-    st.divider()
-    st.subheader("模擬券商委託預覽（Dry-run Mock｜未連線真實券商）")
-    st.caption("僅示範下單前的配置金額與交易成本拆解；不會儲存憑證、也不會送出任何真實委託。")
-    inv_amt = st.number_input("預計投入總金額 (USD)", min_value=1000, max_value=10000000, value=100000, step=5000)
-    fee_slip_rate = float(clean_cfg.get("fee_rate", 0.0005)) + float(clean_cfg.get("slippage_rate", 0.0005))
+    with st.expander("模擬券商委託預覽（Dry-run Mock｜未連線真實券商）", expanded=False):
+        st.caption("僅示範下單前的配置金額與交易成本拆解；不會儲存憑證、也不會送出任何真實委託。")
+        inv_amt = st.number_input("預計投入總金額 (USD)", min_value=1000, max_value=10000000, value=100000, step=5000)
+        fee_slip_rate = float(clean_cfg.get("fee_rate", 0.0005)) + float(clean_cfg.get("slippage_rate", 0.0005))
 
-    order_rows = []
-    for tkr, pct in rec_w.items():
-        notional = inv_amt * (pct / 100.0)
-        est_cost = notional * fee_slip_rate
-        order_rows.append({
-            "標的": tkr,
-            "方向": "BUY (模擬)",
-            "目標權重": f"{pct}%",
-            "預估投入金額 ($)": round(notional, 2),
-            "預估成本（手續費+滑價 0.10%）": round(est_cost, 2),
-        })
-    order_df = pd.DataFrame(order_rows)
-    st.dataframe(order_df, use_container_width=True, hide_index=True)
-    st.write(f"預估總交易成本：**${order_df['預估成本（手續費+滑價 0.10%）'].sum():,.2f}**（未含匯率轉換與海外券商電匯費）")
-    ack = st.checkbox("我了解此為課程展示用模擬委託清單，非實際券商下單與投資建議。")
-    st.button("產生模擬確認單（Dry-run）", disabled=not ack)
+        order_rows = []
+        for tkr, pct in rec_w.items():
+            notional = inv_amt * (pct / 100.0)
+            est_cost = notional * fee_slip_rate
+            order_rows.append({
+                "標的": tkr,
+                "方向": "BUY (模擬)",
+                "目標權重": f"{pct}%",
+                "預估投入金額 ($)": round(notional, 2),
+                "預估成本（手續費+滑價 0.10%）": round(est_cost, 2),
+            })
+        order_df = pd.DataFrame(order_rows)
+        st.dataframe(order_df, use_container_width=True, hide_index=True)
+        st.write(f"預估總交易成本：**${order_df['預估成本（手續費+滑價 0.10%）'].sum():,.2f}**（未含匯率轉換與海外券商電匯費）")
+        ack = st.checkbox("我了解此為課程展示用模擬委託清單，非實際券商下單與投資建議。")
+        st.button("產生模擬確認單（Dry-run）", disabled=not ack)
 
-# ==================== Tab 3: 回測績效與曲線 ====================
+# ==================== Tab 3: 回測績效與驗證 ====================
 with tab_perf:
     st.subheader("互動式淨值 / 回撤曲線")
     col_t1, col_t2, col_t3 = st.columns([2, 1, 2])
@@ -490,7 +489,7 @@ with tab_perf:
         st.subheader("靜態回測與回撤雙面板圖")
         st.image(str(chart_file), use_container_width=True)
 
-# ==================== Tab 4: 壓力區間與敏感度 ====================
+# ==================== Tab 4: 壓力區間與拆解 ====================
 with tab_stress:
     st.subheader("極端市場壓力區間拆解")
     periods = stress_df["Period"].unique().tolist()
@@ -529,7 +528,7 @@ with tab_stress:
             "顯示現行規則在防集中度、避免單一訊號失靈與降低實務換手摩擦之間採取了保守取捨。"
         )
 
-# ==================== Tab 5: 互動參數模擬（稅前 vs 稅後／匯率情境） ====================
+# ==================== Tab 5: 複利與蒙地卡羅 ====================
 with tab_sim:
     st.subheader("互動式假設參數與蒙地卡羅區間模擬器")
     st.caption("採用等效月複利 (1+r)^(1/12)-1 換算；可切換扣除假設 2% 通膨之實質購買力。")
@@ -560,7 +559,7 @@ with tab_sim:
         if chosen in rate_map:
             st.session_state["sim_exp_cagr"] = float(rate_map[chosen])
 
-    col_ctrl, col_chart = st.columns([1, 2])
+    col_ctrl, col_chart = st.columns([1.15, 1.85])
     with col_ctrl:
         st.radio("一鍵套用策略報酬假設", preset_labels, key="sim_preset", on_change=sync_rate_from_preset)
         init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(float(clean_cfg.get("initial_capital", 100000))), 10000)
@@ -570,11 +569,10 @@ with tab_sim:
         horizon_yrs = st.slider("投資期間（年）", 1, 30, 10, 1)
         real_mode = st.toggle("扣除假設通膨 2%（實質購買力）", value=False)
 
-        st.divider()
-        st.markdown("**簡化匯率與稅務估算（方向性參考）**")
-        usd_twd = st.number_input("USD/TWD 匯率", min_value=25.0, max_value=40.0, value=32.5, step=0.1)
-        div_yield = st.slider("假設年化股息殖利率 (%)", 0.0, 6.0, 1.8, 0.1)
-        withholding_tax = st.slider("股息預扣稅率 (%)", 0.0, 30.0, 30.0, 1.0)
+        with st.expander("簡化匯率與稅務估算（方向性參考）", expanded=False):
+            usd_twd = st.number_input("USD/TWD 匯率", min_value=25.0, max_value=40.0, value=32.5, step=0.1)
+            div_yield = st.slider("假設年化股息殖利率 (%)", 0.0, 6.0, 1.8, 0.1)
+            withholding_tax = st.slider("股息預扣稅率 (%)", 0.0, 30.0, 30.0, 1.0)
         annual_drag_pct = (div_yield / 100.0) * (withholding_tax / 100.0) * 100.0
 
     infl_rate = 0.02 if real_mode else 0.0
@@ -637,7 +635,7 @@ with tab_sim:
         k2.metric("期末中性 (50%)", f"${mc_df['中性 (50%)'].iloc[-1]:,.0f}", f"NT${mc_df['中性 (50%)'].iloc[-1] * usd_twd:,.0f}")
         k3.metric("期末樂觀 (90%)", f"${mc_df['樂觀 (90%)'].iloc[-1]:,.0f}", f"NT${mc_df['樂觀 (90%)'].iloc[-1] * usd_twd:,.0f}")
 
-        st.markdown("**AI / 規則式模擬結果自動解讀**")
+        st.markdown("**規則式模擬結果自動解讀**")
         med_final = float(mc_df["中性 (50%)"].iloc[-1])
         p10_final = float(mc_df["悲觀 (10%)"].iloc[-1])
         p90_final = float(mc_df["樂觀 (90%)"].iloc[-1])
@@ -695,76 +693,81 @@ with tab_custom:
         m_c.metric("夏普比率", f"{approx_sharpe:.2f}")
         m_d.metric("最大回撤 (MDD)", f"{approx_mdd:.2%}")
 
-# ==================== Tab 7: 交易紀錄稽核 ====================
-with tab_trades:
-    st.subheader("交易紀錄查詢與稽核（Trades Audit）")
-    src = st.radio("選擇策略交易明細", [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"], horizontal=True)
-    t_df = trades_df.copy() if "Robo" in src else fixed_trades_df.copy()
+# ==================== Tab 7: 稽核、參數與邊界 ====================
+with tab_audit:
+    sub_trades, sub_cfg, sub_method = st.tabs(["交易紀錄稽核", "參數快照", "方法、假設與客戶保護"])
 
-    col_a, col_b, col_c = st.columns(3)
-    tickers_avail = sorted(t_df["ticker"].unique().tolist())
-    sel_tickers = col_a.multiselect("篩選標的", tickers_avail, default=tickers_avail)
-    sel_side = col_b.multiselect("篩選買賣方向", ["BUY", "SELL"], default=["BUY", "SELL"])
-    years_avail = sorted(t_df["exec_date"].astype(str).str[:4].unique().tolist())
-    sel_years = col_c.multiselect("篩選年份", years_avail, default=years_avail)
-    reason_kw = st.text_input("搜尋交易原因關鍵字（選填）", "")
+    with sub_trades:
+        st.subheader("交易紀錄查詢與稽核（Trades Audit）")
+        src = st.radio(
+            "選擇策略交易明細",
+            [f"Robo_IVP_Trend ({len(trades_df)} 筆)", f"Fixed_60_40 ({len(fixed_trades_df)} 筆)"],
+            horizontal=True,
+        )
+        t_df = trades_df.copy() if "Robo" in src else fixed_trades_df.copy()
 
-    filtered = t_df[
-        t_df["ticker"].isin(sel_tickers)
-        & t_df["side"].isin(sel_side)
-        & t_df["exec_date"].astype(str).str[:4].isin(sel_years)
-    ]
-    if reason_kw.strip():
-        filtered = filtered[filtered["reason"].astype(str).str.contains(reason_kw.strip(), case=False, na=False)]
+        col_a, col_b, col_c = st.columns(3)
+        tickers_avail = sorted(t_df["ticker"].unique().tolist())
+        sel_tickers = col_a.multiselect("篩選標的", tickers_avail, default=tickers_avail)
+        sel_side = col_b.multiselect("篩選買賣方向", ["BUY", "SELL"], default=["BUY", "SELL"])
+        years_avail = sorted(t_df["exec_date"].astype(str).str[:4].unique().tolist())
+        sel_years = col_c.multiselect("篩選年份", years_avail, default=years_avail)
+        reason_kw = st.text_input("搜尋交易原因關鍵字（選填）", "")
 
-    st.write(
-        f"目前顯示：**{len(filtered)}** 筆交易 ｜ "
-        f"區間交易成本（手續費＋滑價）總計：**${filtered['fee_tax'].sum():,.2f}**"
-    )
-    st.caption("成本口徑說明：`fee_tax` 欄位為手續費（0.05%）與滑價（0.05%）合計估算，已包含滑價。")
-    st.dataframe(filtered, use_container_width=True, hide_index=True, height=400)
-    st.download_button(
-        "下載篩選後的交易紀錄 CSV",
-        filtered.to_csv(index=False).encode("utf-8-sig"),
-        file_name="filtered_trades.csv",
-        mime="text/csv",
-    )
+        filtered = t_df[
+            t_df["ticker"].isin(sel_tickers)
+            & t_df["side"].isin(sel_side)
+            & t_df["exec_date"].astype(str).str[:4].isin(sel_years)
+        ]
+        if reason_kw.strip():
+            filtered = filtered[filtered["reason"].astype(str).str.contains(reason_kw.strip(), case=False, na=False)]
 
-# ==================== Tab 8: 參數快照 ====================
-with tab_cfg:
-    st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
-    view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
-    if view_mode == "JSON 結構":
-        st.json(clean_cfg)
-    else:
-        cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
-        st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
+        st.write(
+            f"目前顯示：**{len(filtered)}** 筆交易 ｜ "
+            f"區間交易成本（手續費＋滑價）總計：**${filtered['fee_tax'].sum():,.2f}**"
+        )
+        st.caption("成本口徑說明：`fee_tax` 欄位為手續費（0.05%）與滑價（0.05%）合計估算，已包含滑價。")
+        st.dataframe(filtered, use_container_width=True, hide_index=True, height=400)
+        st.download_button(
+            "下載篩選後的交易紀錄 CSV",
+            filtered.to_csv(index=False).encode("utf-8-sig"),
+            file_name="filtered_trades.csv",
+            mime="text/csv",
+        )
 
-# ==================== Tab 9: 方法、假設與客戶保護 ====================
-with tab_method:
-    st.subheader("方法論與假設揭露")
-    wf_note = (
-        "已載入滾動 Walk-Forward 輸出表並於回測分頁呈現。"
-        if has_walk_forward
-        else "目前僅提供單一切分點（2017–2021 vs 2022–2026）對照，尚未納入滾動 Walk-Forward 驗證輸出。"
-    )
-    st.markdown(
-        f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
-        "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
-        "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
-        "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
-        "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`（交易稽核總額已含滑價）；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
-        f"- **驗證範圍：** {wf_note}"
-    )
+    with sub_cfg:
+        st.subheader("執行參數快照（已過濾本機路徑、快取與隨機種子）")
+        view_mode = st.radio("檢視方式", ["JSON 結構", "表格摘要"], horizontal=True)
+        if view_mode == "JSON 結構":
+            st.json(clean_cfg)
+        else:
+            cfg_rows = [{"參數名稱": k, "設定值": str(v)} for k, v in clean_cfg.items()]
+            st.dataframe(pd.DataFrame(cfg_rows), use_container_width=True, hide_index=True)
 
-    st.divider()
-    st.subheader("客戶保護與系統邊界聲明")
-    st.markdown(
-        "- **風險與適合度前置：** 進入系統後先引導 10 題風險評估並標註「適合誰／不適合誰」，降低誤用風險。\n"
-        "- **成本與不利結果透明揭露：** 公開交易成本（含滑價）、樣本外表現、拆解分析與同波動度基準對照，不隱藏弱勢區間。\n"
-        "- **防過度交易與二次確認：** 採用 `±5%` 再平衡門檻控制換手；模擬委託清單需勾選確認才可產生，且**不連線任何真實券商**。\n"
-        "- **資安與法規限制：** 本 Demo 不蒐集姓名、身分證字號或券商帳號密碼；尚未通過實務投顧／券商法規認證，僅供課程研究與展示，非投資建議。"
-    )
+    with sub_method:
+        st.subheader("方法論與假設揭露")
+        wf_note = (
+            "已載入滾動 Walk-Forward 輸出表並於回測分頁呈現。"
+            if has_walk_forward
+            else "目前僅提供單一切分點（2017–2021 vs 2022–2026）對照，尚未納入滾動 Walk-Forward 驗證輸出。"
+        )
+        st.markdown(
+            f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
+            "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
+            "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
+            "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
+            "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`（交易稽核總額已含滑價）；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
+            f"- **驗證範圍：** {wf_note}"
+        )
+
+        st.divider()
+        st.subheader("客戶保護與系統邊界聲明")
+        st.markdown(
+            "- **風險與適合度前置：** 進入系統後先引導 10 題風險評估並標註「適合誰／不適合誰」，降低誤用風險。\n"
+            "- **成本與不利結果透明揭露：** 公開交易成本（含滑價）、樣本外表現、拆解分析與同波動度基準對照，不隱藏弱勢區間。\n"
+            "- **防過度交易與二次確認：** 採用 `±5%` 再平衡門檻控制換手；模擬委託清單需勾選確認才可產生，且**不連線任何真實券商**。\n"
+            "- **資安與法規限制：** 本 Demo 不蒐集姓名、身分證字號或券商帳號密碼；尚未通過實務投顧／券商法規認證，僅供課程研究與展示，非投資建議。"
+        )
 
 st.divider()
 st.caption(
