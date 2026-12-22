@@ -329,30 +329,12 @@ def reset_quiz_defaults():
     st.toast("已重設問卷預設值")
 
 
-def clamp_date_range(start_d: date, end_d: date, min_d: date, max_d: date) -> tuple[date, date]:
-    s = max(min_d, min(start_d, max_d))
-    e = max(s, min(end_d, max_d))
-    return (s, e)
-
-
-def queue_custom_weights(w_list: list[int], toast_msg: str | None = None):
-    st.session_state["pending_custom_weights"] = [int(x) for x in w_list]
-    if toast_msg:
-        st.toast(toast_msg)
-
-
-def queue_drift_weights(w_dict: dict[str, int], toast_msg: str | None = None):
-    st.session_state["pending_drift_weights"] = {k: int(v) for k, v in w_dict.items()}
-    if toast_msg:
-        st.toast(toast_msg)
-
-
 def render_allocation_chart(weight_dict: dict, title: str, style: str = "bar"):
     labels = [TICKER_NAMES.get(k, k) for k in weight_dict.keys()]
     values = list(weight_dict.values())
     colors = [ASSET_COLORS.get(k, "#1D4ED8") for k in weight_dict.keys()]
-    if not HAS_PLOTLY:
-        st.bar_chart(pd.Series(values, index=labels, name="權重 (%)"))
+    if not HAS_PLOTLY or go is None:
+        st.bar_chart(pd.Series(values, index=labels, name="權重 (%)"), height=260)
         return
     if style == "donut":
         fig = go.Figure(data=[go.Pie(labels=labels, values=values, hole=0.62, marker=dict(colors=colors, line=dict(color="#FFFFFF", width=2)), textinfo="percent", hovertemplate="%{label}<br>權重：%{value}%<extra></extra>")])
@@ -369,8 +351,8 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
         return
     annual = yr_ends.pct_change().dropna(how="all") * 100.0
     annual.index = ["2026 (至11月底)" if ts.year == 2026 else str(ts.year) for ts in annual.index]
-    if not HAS_PLOTLY:
-        st.bar_chart(annual, height=300)
+    if not HAS_PLOTLY or go is None:
+        st.bar_chart(annual.rename(columns=label_map), height=300)
         return
     palette = {"Robo_IVP_Trend": "#1D4ED8", "Fixed_60_40": "#0D9488", "SPY_Buy_Hold": "#D97706", "Robo_ML_Regime": "#7C3AED"}
     fig = go.Figure()
@@ -382,6 +364,15 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
 
 
 def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
+    if not HAS_PLOTLY or go is None:
+        sub = df.rename(columns=label_map)
+        if mode == "回撤幅度 (%)":
+            st.area_chart((sub.div(sub.cummax()).sub(1.0)).mul(100.0), height=380)
+        elif mode == "起點歸一化 (=100)":
+            st.line_chart(sub.div(sub.iloc[0]).mul(100.0), height=380)
+        else:
+            st.line_chart(sub, height=380)
+        return
     fig = go.Figure()
     palette = {"Robo_IVP_Trend": "#1D4ED8", "Fixed_60_40": "#0D9488", "SPY_Buy_Hold": "#D97706", "Robo_ML_Regime": "#7C3AED"}
     y_title = "帳戶淨值 (USD)"
@@ -410,6 +401,9 @@ def render_plotly_weights(w_df: pd.DataFrame):
     w_df = w_df.copy()
     if "SHV" not in w_df.columns:
         w_df["SHV"] = (100.0 - w_df.sum(axis=1)).clip(lower=0.0)
+    if not HAS_PLOTLY or go is None:
+        st.area_chart(w_df, height=300)
+        return
     fig = go.Figure()
     for col in w_df.columns:
         fig.add_trace(go.Scatter(x=w_df.index, y=w_df[col], mode="lines", name=col, stackgroup="one"))
@@ -454,10 +448,6 @@ st.session_state.setdefault("risk_profile", None)
 st.session_state.setdefault("risk_score", None)
 st.session_state.setdefault("quiz_preset_used", False)
 st.session_state.setdefault("show_quiz_tip", False)
-st.session_state.setdefault("dry_run_receipt", None)
-st.session_state.setdefault("custom_snapshots", {})
-st.session_state.setdefault("pending_custom_weights", None)
-st.session_state.setdefault("pending_drift_weights", None)
 st.session_state.setdefault("alloc_chart_style", "bar")
 
 active_profile = st.session_state["risk_profile"] or "穩健型"
@@ -498,10 +488,6 @@ with st.sidebar:
     st.link_button("查看 GitHub 原始碼", REPO_URL, use_container_width=True)
 
 raw_robo = calc_metrics_raw(nav_df["Robo_IVP_Trend"])
-raw_6040 = calc_metrics_raw(nav_df["Fixed_60_40"])
-raw_spy = calc_metrics_raw(nav_df["SPY_Buy_Hold"])
-vm_6040 = calc_metrics_raw(vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["Fixed_60_40"]))
-vm_spy = calc_metrics_raw(vol_match_series(nav_df["Robo_IVP_Trend"], nav_df["SPY_Buy_Hold"]))
 total_robo_fee = float(trades_df["fee_tax"].sum()) if "fee_tax" in trades_df.columns else 0.0
 
 c1, c2, c3, c4, c5 = st.columns(5)
@@ -562,7 +548,6 @@ with tab_rec:
     rec_w = REC_MAP[active_profile]
     drift_thresh = float(clean_cfg.get("drift_threshold", 0.05)) * 100.0
     st.dataframe(pd.DataFrame([{"標的": k, "名稱": TICKER_NAMES[k], "目標權重 (%)": v} for k, v in rec_w.items()]), use_container_width=True, hide_index=True)
-    acct_val = st.number_input("目前帳戶總市值 (USD)", 1000, 10000000, 100000, 5000)
     d_cols = st.columns(5)
     cur_pcts = {t: c.number_input(f"{t} 目前 (%)", 0, 100, int(rec_w[t]), 1, key=f"d_{t}") for c, t in zip(d_cols, ["SPY", "VXUS", "IEF", "GLD", "SHV"])}
     if sum(cur_pcts.values()) == 100:
