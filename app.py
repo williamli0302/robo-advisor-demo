@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 import json
 from pathlib import Path
 import numpy as np
@@ -35,9 +36,28 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.8"
+APP_VERSION = "v2.9"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
+
+QUESTIONS = [
+    ("1. 你的預計投資期限？", ["1 年以內", "1～3 年", "3～5 年", "5 年以上"], 2),
+    ("2. 如果投資組合下跌 20%，你會怎麼做？", ["立即賣出", "賣出部分資產", "繼續持有", "考慮增加投資"], 2),
+    ("3. 你的投資經驗？", ["完全沒有經驗", "有定期定額經驗", "有股票及 ETF 投資經驗", "熟悉資產配置與風險管理"], 1),
+    ("4. 你的主要投資目標？", ["保本及資產穩定", "穩定累積財富", "長期資本增值", "追求較高投資報酬"], 1),
+    ("5. 你能接受的單年最大虧損幅度？", ["5% 以內", "10% 以內", "20% 以內", "超過 20% 也可以"], 1),
+    ("6. 你目前的收入或現金流穩定度？", ["不太穩定／無固定收入", "尚可，偶有波動", "穩定，能定期結餘", "非常穩定且有成長空間"], 2),
+    ("7. 扣除這筆投資後，你的緊急預備金足夠嗎？", ["不到 3 個月生活費", "約 3～6 個月生活費", "約 6～12 個月生活費", "超過 12 個月生活費"], 2),
+    ("8. 這筆預計投資金額佔你可投資總資產的比例？", ["超過 75%", "50%～75%", "25%～50%", "25% 以下"], 2),
+    ("9. 如果帳戶連續半年處於帳面虧損，你最可能的反應？", ["很焦慮，想全數出場", "有點擔心，會考慮減碼", "照原計畫持有或定期投入", "視為加碼機會"], 2),
+    ("10. 若策略波動較低，但長期報酬落後美股大盤，你能接受嗎？", ["完全無法接受", "不太能接受", "可以接受，只要跌得少", "非常認同，穩健優先"], 2),
+]
+
+REC_MAP = {
+    "保守型": {"SPY": 15, "VXUS": 10, "IEF": 35, "GLD": 15, "SHV": 25},
+    "穩健型": {"SPY": 35, "VXUS": 15, "IEF": 25, "GLD": 10, "SHV": 15},
+    "積極型": {"SPY": 50, "VXUS": 25, "IEF": 10, "GLD": 10, "SHV": 5},
+}
 
 st.set_page_config(page_title="跨資產理財機器人 Demo", layout="wide")
 
@@ -45,20 +65,20 @@ st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.6rem;
+        padding-top: 1.5rem;
         padding-bottom: 2.5rem;
-        max-width: 1360px;
+        max-width: 1380px;
     }
     .hero-banner {
         background: linear-gradient(135deg, #0F294A 0%, #1F5AA6 100%);
         color: #FFFFFF;
-        padding: 1.25rem 1.5rem;
+        padding: 1.2rem 1.5rem;
         border-radius: 14px;
-        margin-bottom: 1rem;
+        margin-bottom: 0.9rem;
         box-shadow: 0 8px 24px rgba(15, 41, 74, 0.12);
     }
     .hero-banner h1 {
-        margin: 0 0 0.3rem 0;
+        margin: 0 0 0.28rem 0;
         font-size: 1.65rem;
         font-weight: 700;
         color: #FFFFFF;
@@ -72,7 +92,7 @@ st.markdown(
         background-color: #FFFFFF;
         border: 1px solid #E2E8F0;
         border-radius: 12px;
-        padding: 0.85rem 1rem;
+        padding: 0.8rem 1rem;
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
     }
     div[data-testid="stMetricLabel"] > div {
@@ -88,7 +108,7 @@ st.markdown(
     }
     button[data-baseweb="tab"] {
         border-radius: 8px 8px 0 0;
-        padding: 0.55rem 0.95rem;
+        padding: 0.55rem 0.9rem;
         font-weight: 600;
     }
     button[data-baseweb="tab"][aria-selected="true"] {
@@ -133,6 +153,7 @@ def load_artifacts() -> dict:
         "walk_forward_summary.csv",
         "walk_forward_nav.csv",
         "asset_returns.csv",
+        "ml_regime_overlay.csv",
     ]
     paths = {name: find_file(name) for name in optional_names}
     status = {name: (p is not None) for name, p in paths.items()}
@@ -166,6 +187,11 @@ def load_artifacts() -> dict:
             if paths["asset_returns.csv"]
             else None
         ),
+        "ml_overlay_df": (
+            pd.read_csv(paths["ml_regime_overlay.csv"], index_col=0, parse_dates=True)
+            if paths["ml_regime_overlay.csv"]
+            else None
+        ),
         "file_status": status,
     }
 
@@ -188,9 +214,11 @@ weights_df = artifacts["weights_df"]
 wf_summary_df = artifacts["wf_summary_df"]
 wf_nav_df = artifacts["wf_nav_df"]
 asset_ret_df = artifacts["asset_ret_df"]
+ml_overlay_df = artifacts["ml_overlay_df"]
 file_status = artifacts["file_status"]
 
 has_walk_forward = wf_summary_df is not None and not wf_summary_df.empty
+has_ml_overlay = ml_overlay_df is not None and not ml_overlay_df.empty
 
 
 def sanitize_config(obj):
@@ -229,6 +257,7 @@ def calc_recovery_months(s: pd.Series) -> tuple[float | None, str]:
 
 
 def calc_metrics_raw(s: pd.Series) -> dict:
+    s = s.dropna()
     dr = s.pct_change().dropna()
     yrs = max(len(s) / 252.0, 1e-6)
     cagr = (s.iloc[-1] / s.iloc[0]) ** (1.0 / yrs) - 1.0
@@ -289,22 +318,47 @@ def effective_monthly_rate(cagr_pct: float) -> float:
     return (1.0 + cagr_pct / 100.0) ** (1.0 / 12.0) - 1.0
 
 
+def apply_quiz_preset(profile: str):
+    target_map = {"保守型": 0, "穩健型": 2, "積極型": 3}
+    idx = target_map[profile]
+    for i in range(1, len(QUESTIONS) + 1):
+        st.session_state[f"quiz_q_{i}"] = QUESTIONS[i - 1][1][idx]
+    score_map = {"保守型": 15, "穩健型": 25, "積極型": 36}
+    st.session_state["risk_profile"] = profile
+    st.session_state["risk_score"] = score_map[profile]
+    st.session_state["quiz_preset_used"] = True
+
+
+def reset_quiz_defaults():
+    for i, (_, opts, default_idx) in enumerate(QUESTIONS, start=1):
+        st.session_state[f"quiz_q_{i}"] = opts[default_idx]
+    st.session_state["risk_profile"] = None
+    st.session_state["risk_score"] = None
+    st.session_state["quiz_preset_used"] = False
+
+
 def render_plotly_perf(df: pd.DataFrame, is_dd: bool, label_map: dict):
     fig = go.Figure()
     palette = {
         "Robo_IVP_Trend": "#1F5AA6",
         "Fixed_60_40": "#0F766E",
         "SPY_Buy_Hold": "#D97706",
+        "Robo_ML_Regime": "#7C3AED",
     }
     for col in df.columns:
-        y_vals = (df[col] / df[col].cummax() - 1.0) * 100.0 if is_dd else df[col]
+        s = df[col].dropna()
+        y_vals = (s / s.cummax() - 1.0) * 100.0 if is_dd else s
         fig.add_trace(
             go.Scatter(
-                x=df.index,
+                x=s.index,
                 y=y_vals,
                 mode="lines",
                 name=label_map.get(col, col),
-                line=dict(width=2.6 if col == "Robo_IVP_Trend" else 1.8, color=palette.get(col)),
+                line=dict(
+                    width=2.7 if col == "Robo_IVP_Trend" else 1.8,
+                    dash="dash" if col == "Robo_ML_Regime" else "solid",
+                    color=palette.get(col),
+                ),
                 fill="tozeroy" if is_dd and col == "Robo_IVP_Trend" else None,
             )
         )
@@ -333,14 +387,46 @@ def render_plotly_perf(df: pd.DataFrame, is_dd: bool, label_map: dict):
     st.plotly_chart(fig, use_container_width=True)
 
 
+def render_plotly_weights(w_df: pd.DataFrame):
+    fig = go.Figure()
+    for col in w_df.columns:
+        fig.add_trace(
+            go.Scatter(
+                x=w_df.index,
+                y=w_df[col],
+                mode="lines",
+                name=col,
+                stackgroup="one",
+            )
+        )
+    fig.update_layout(
+        height=310,
+        hovermode="x unified",
+        margin=dict(l=12, r=12, t=20, b=12),
+        yaxis_title="權重 (%)",
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+
 clean_cfg = sanitize_config(cfg)
 
+for i, (_, opts, default_idx) in enumerate(QUESTIONS, start=1):
+    if f"quiz_q_{i}" not in st.session_state:
+        st.session_state[f"quiz_q_{i}"] = opts[default_idx]
 if "risk_profile" not in st.session_state:
     st.session_state["risk_profile"] = None
 if "risk_score" not in st.session_state:
     st.session_state["risk_score"] = None
+if "quiz_preset_used" not in st.session_state:
+    st.session_state["quiz_preset_used"] = False
 if "show_quiz_tip" not in st.session_state:
     st.session_state["show_quiz_tip"] = False
+if "dry_run_receipt" not in st.session_state:
+    st.session_state["dry_run_receipt"] = None
+
+missing_opt = [k for k, ok in file_status.items() if not ok and k != "ml_regime_overlay.csv"]
+if missing_opt:
+    st.warning(f"部分選配資料檔尚未載入（已自動降級）：{', '.join(missing_opt)}")
 
 with st.sidebar:
     st.header("策略設定與可重現性")
@@ -353,6 +439,7 @@ with st.sidebar:
     st.write(f"**SHV 上限：** `{float(clean_cfg.get('max_shv_weight', 0.30)):.0%}`")
     st.write(f"**再平衡門檻：** `±{float(clean_cfg.get('drift_threshold', 0.05)):.0%}`")
     st.write(f"**手續費 / 滑價：** 各 `{float(clean_cfg.get('fee_rate', 0.0005)):.2%}`")
+    st.markdown(f"**評估進度：** {'已完成' if st.session_state['risk_profile'] else '未完成（預設穩健範例）'}")
     if st.session_state["risk_profile"]:
         st.success(f"目前風險分型：{st.session_state['risk_profile']}")
     with st.expander("選配資料檔載入狀態", expanded=False):
@@ -425,30 +512,48 @@ tab_quiz, tab_rec, tab_perf, tab_stress, tab_sim, tab_custom, tab_audit = st.tab
     "稽核、參數與邊界",
 ])
 
-# ==================== Tab 1: 風險評估（10 題） ====================
+# ==================== Tab 1: 風險評估（10 題 + Demo 快捷鍵） ====================
 with tab_quiz:
     st.subheader("投資人風險屬性問卷（10 題）")
-    st.caption("請依實際情況作答，總分 10～40 分，用來判斷較適合的資產配置風格。")
+    st.caption("請依實際情況作答，總分 10～40 分；上台展示也可使用右側快捷鍵一秒套用示範。")
 
-    questions = [
-        ("1. 你的預計投資期限？", ["1 年以內", "1～3 年", "3～5 年", "5 年以上"], 2),
-        ("2. 如果投資組合下跌 20%，你會怎麼做？", ["立即賣出", "賣出部分資產", "繼續持有", "考慮增加投資"], 2),
-        ("3. 你的投資經驗？", ["完全沒有經驗", "有定期定額經驗", "有股票及 ETF 投資經驗", "熟悉資產配置與風險管理"], 1),
-        ("4. 你的主要投資目標？", ["保本及資產穩定", "穩定累積財富", "長期資本增值", "追求較高投資報酬"], 1),
-        ("5. 你能接受的單年最大虧損幅度？", ["5% 以內", "10% 以內", "20% 以內", "超過 20% 也可以"], 1),
-        ("6. 你目前的收入或現金流穩定度？", ["不太穩定／無固定收入", "尚可，偶有波動", "穩定，能定期結餘", "非常穩定且有成長空間"], 2),
-        ("7. 扣除這筆投資後，你的緊急預備金足夠嗎？", ["不到 3 個月生活費", "約 3～6 個月生活費", "約 6～12 個月生活費", "超過 12 個月生活費"], 2),
-        ("8. 這筆預計投資金額佔你可投資總資產的比例？", ["超過 75%", "50%～75%", "25%～50%", "25% 以下"], 2),
-        ("9. 如果帳戶連續半年處於帳面虧損，你最可能的反應？", ["很焦慮，想全數出場", "有點擔心，會考慮減碼", "照原計畫持有或定期投入", "視為加碼機會"], 2),
-        ("10. 若策略波動較低，但長期報酬落後美股大盤，你能接受嗎？", ["完全無法接受", "不太能接受", "可以接受，只要跌得少", "非常認同，穩健優先"], 2),
-    ]
+    q_col, p_col = st.columns([1, 1, 1, 1])
+    if q_col.button("套用保守範例", use_container_width=True):
+        apply_quiz_preset("保守型")
+        st.rerun()
+    if p_col.button("套用穩健範例", use_container_width=True):
+        apply_quiz_preset("穩健型")
+        st.rerun()
+    if q_col.button("套用積極範例", use_container_width=True) if False else False:
+        pass
+    col_d3, col_d4 = st.columns([1, 1])
+    with q_col:
+        st.empty()
+    with p_col:
+        st.empty()
+
+    b1, b2, b3, b4 = st.columns(4)
+    if b1.button("保守型示範", use_container_width=True):
+        apply_quiz_preset("保守型")
+        st.rerun()
+    if b2.button("穩健型示範", use_container_width=True):
+        apply_quiz_preset("穩健型")
+        st.rerun()
+    if b3.button("積極型示範", use_container_width=True):
+        apply_quiz_preset("積極型")
+        st.rerun()
+    if b4.button("重設預設值", use_container_width=True):
+        reset_quiz_defaults()
+        st.rerun()
+
+    st.progress(1.0, text="作答進度：10 / 10 題（含預設值）")
 
     total_score = 0
-    for idx, (q_text, options, default_idx) in enumerate(questions, start=1):
-        ans = st.radio(q_text, options, index=default_idx, key=f"quiz_q_{idx}")
+    for idx, (q_text, options, _) in enumerate(QUESTIONS, start=1):
+        ans = st.radio(q_text, options, key=f"quiz_q_{idx}")
         total_score += options.index(ans) + 1
 
-    if st.button("完成風險評估"):
+    if st.button("完成風險評估", type="primary"):
         if total_score <= 19:
             profile = "保守型"
         elif total_score <= 30:
@@ -457,17 +562,21 @@ with tab_quiz:
             profile = "積極型"
         st.session_state["risk_profile"] = profile
         st.session_state["risk_score"] = total_score
+        st.session_state["quiz_preset_used"] = False
 
     if st.session_state["risk_profile"]:
         p = st.session_state["risk_profile"]
         show_score = st.session_state.get("risk_score", total_score)
-        st.success(f"評估分數：{show_score} / 40 ｜ 你的風險屬性為：**{p}**")
-        if p == "保守型":
-            st.write("重視資產穩定、降低波動，建議以短債與公債為主，控制股票曝險。")
-        elif p == "穩健型":
-            st.write("追求報酬與風險平衡，適合搭配本專案跨資產動態風險配置。")
-        else:
-            st.write("能承受較大波動、追求長期成長，可提高全球股票比重並搭配動態濾網。")
+        tag = "（快捷示範）" if st.session_state.get("quiz_preset_used") else ""
+        st.success(f"評估分數：{show_score} / 40 ｜ 你的風險屬性為：**{p}** {tag}")
+        with st.container(border=True):
+            st.markdown("**同步預覽建議權重（靜態示範，非動態回測逐日權重）**")
+            st.dataframe(
+                pd.DataFrame([{"標的": k, "建議權重 (%)": v} for k, v in REC_MAP[p].items()]),
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.caption("下一步：切換至「投資建議與模擬單」查看圖表與 Dry-run 委託預覽。")
 
 # ==================== Tab 2: 投資建議與模擬委託預覽 (Dry-run) ====================
 with tab_rec:
@@ -479,12 +588,12 @@ with tab_rec:
     else:
         st.caption("預設範例：穩健型（尚未完成風險評估；可先至「風險評估」分頁作答以產生個人化結果）")
 
-    rec_map = {
-        "保守型": {"SPY": 15, "VXUS": 10, "IEF": 35, "GLD": 15, "SHV": 25},
-        "穩健型": {"SPY": 35, "VXUS": 15, "IEF": 25, "GLD": 10, "SHV": 15},
-        "積極型": {"SPY": 50, "VXUS": 25, "IEF": 10, "GLD": 10, "SHV": 5},
-    }
-    rec_w = rec_map[profile]
+    st.info(
+        "說明：此處權重為**靜態分型示範配置**，用於 KYC 對應；"
+        "實際回測引擎（`Robo_IVP_Trend`）會依 60 日逆波動率、120 日均線濾網與 ±5% 門檻動態調整。"
+    )
+
+    rec_w = REC_MAP[profile]
     st.dataframe(
         pd.DataFrame([{"標的": k, "建議權重 (%)": v} for k, v in rec_w.items()]),
         use_container_width=True,
@@ -495,8 +604,11 @@ with tab_rec:
     with st.expander("模擬券商委託預覽（Dry-run Mock｜未連線真實券商）", expanded=False):
         st.caption("僅示範下單前的配置金額與交易成本拆解；不會儲存憑證、也不會送出任何真實委託。")
         inv_amt = st.number_input("預計投入總金額 (USD)", min_value=1000, max_value=10000000, value=100000, step=5000)
-        fee_slip_rate = float(clean_cfg.get("fee_rate", 0.0005)) + float(clean_cfg.get("slippage_rate", 0.0005))
+        include_fx_wire = st.toggle("包含匯率換算與假設海外電匯費 ($25)", value=False)
+        fx_rate = st.number_input("USD/TWD 匯率（Dry-run）", min_value=25.0, max_value=40.0, value=32.5, step=0.1) if include_fx_wire else 1.0
+        wire_fee = 25.0 if include_fx_wire else 0.0
 
+        fee_slip_rate = float(clean_cfg.get("fee_rate", 0.0005)) + float(clean_cfg.get("slippage_rate", 0.0005))
         order_rows = []
         for tkr, pct in rec_w.items():
             notional = inv_amt * (pct / 100.0)
@@ -510,28 +622,61 @@ with tab_rec:
             })
         order_df = pd.DataFrame(order_rows)
         st.dataframe(order_df, use_container_width=True, hide_index=True)
-        st.write(f"預估總交易成本：**${order_df['預估成本（手續費+滑價 0.10%）'].sum():,.2f}**（未含匯率轉換與海外券商電匯費）")
+        total_cost = float(order_df["預估成本（手續費+滑價 0.10%）"].sum()) + wire_fee
+        st.write(f"預估總交易成本：**${total_cost:,.2f}**" + (f"（約 NT${total_cost * fx_rate:,.0f}，含電匯 $25）" if include_fx_wire else ""))
         ack = st.checkbox("我了解此為課程展示用模擬委託清單，非實際券商下單與投資建議。")
-        st.button("產生模擬確認單（Dry-run）", disabled=not ack)
+        if st.button("產生模擬確認單（Dry-run）", disabled=not ack):
+            st.session_state["dry_run_receipt"] = {
+                "order_id": f"DRY-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
+                "profile": profile,
+                "amount_usd": float(inv_amt),
+                "est_cost_usd": round(total_cost, 2),
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        if st.session_state["dry_run_receipt"]:
+            rcp = st.session_state["dry_run_receipt"]
+            with st.container(border=True):
+                st.markdown(
+                    f"**模擬確認單（未送出）**｜單號：`{rcp['order_id']}`｜時間：{rcp['created_at']}\n\n"
+                    f"- 分型：{rcp['profile']}｜投入本金：${rcp['amount_usd']:,.2f}｜預估成本：${rcp['est_cost_usd']:,.2f}"
+                )
 
 # ==================== Tab 3: 回測績效與驗證 ====================
 with tab_perf:
     st.subheader("互動式淨值 / 回撤曲線")
-    col_t1, col_t2, col_t3 = st.columns([2, 1, 2])
     all_strats = ["Robo_IVP_Trend", "Fixed_60_40", "SPY_Buy_Hold"]
-    sel_strats = col_t1.multiselect("選擇要顯示的策略", all_strats, default=all_strats)
-    chart_mode = col_t2.radio("圖表類型", ["淨值曲線", "回撤幅度 (%)"], horizontal=True)
+    if has_ml_overlay and "Robo_ML_Regime" in ml_overlay_df.columns:
+        all_strats.append("Robo_ML_Regime")
+
     min_date, max_date = nav_df.index.min().date(), nav_df.index.max().date()
-    date_range = col_t3.slider("選擇檢視期間", min_value=min_date, max_value=max_date, value=(min_date, max_date))
+    if "perf_sel_strats" not in st.session_state:
+        st.session_state["perf_sel_strats"] = all_strats.copy()
+    if "perf_date_range" not in st.session_state:
+        st.session_state["perf_date_range"] = (min_date, max_date)
+
+    col_t1, col_t2, col_t3, col_t4 = st.columns([2.2, 1.1, 2.0, 0.8])
+    sel_strats = col_t1.multiselect("選擇要顯示的策略", all_strats, key="perf_sel_strats")
+    chart_mode = col_t2.radio("圖表類型", ["淨值曲線", "回撤幅度 (%)"], horizontal=True)
+    date_range = col_t3.slider("選擇檢視期間", min_value=min_date, max_value=max_date, key="perf_date_range")
+    if col_t4.button("還原預設", use_container_width=True, key="perf_reset"):
+        st.session_state["perf_sel_strats"] = all_strats.copy()
+        st.session_state["perf_date_range"] = (min_date, max_date)
+        st.rerun()
 
     label_map = {
         "Robo_IVP_Trend": "Robo_IVP_Trend（本專案策略）",
         "Fixed_60_40": "Fixed_60_40（固定股債再平衡）",
         "SPY_Buy_Hold": "SPY_Buy_Hold（大盤買入持有）",
+        "Robo_ML_Regime": "Robo_ML_Regime（離線 ML 輔助對照）",
     }
 
+    combined_nav = nav_df.copy()
+    if has_ml_overlay and "Robo_ML_Regime" in ml_overlay_df.columns:
+        combined_nav = combined_nav.join(ml_overlay_df[["Robo_ML_Regime"]], how="left")
+
     if sel_strats:
-        sub_nav = nav_df.loc[str(date_range[0]):str(date_range[1]), sel_strats]
+        valid_cols = [c for c in sel_strats if c in combined_nav.columns]
+        sub_nav = combined_nav.loc[str(date_range[0]):str(date_range[1]), valid_cols]
         is_dd = chart_mode == "回撤幅度 (%)"
         if HAS_PLOTLY:
             render_plotly_perf(sub_nav, is_dd=is_dd, label_map=label_map)
@@ -543,8 +688,8 @@ with tab_perf:
 
         st.subheader("所選區間績效與抗跌指標比較表")
         comp_rows = []
-        for name in sel_strats:
-            row = {"策略名稱": label_map[name]}
+        for name in valid_cols:
+            row = {"策略名稱": label_map.get(name, name)}
             row.update(format_metrics(calc_metrics_raw(sub_nav[name])))
             comp_rows.append(row)
         st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
@@ -556,7 +701,10 @@ with tab_perf:
         st.divider()
         st.subheader("五檔資產權重變化（堆疊面積圖）")
         w_plot = weights_df.loc[str(date_range[0]):str(date_range[1])].resample("ME").last().fillna(0.0) * 100.0
-        st.area_chart(w_plot, height=300)
+        if HAS_PLOTLY:
+            render_plotly_weights(w_plot)
+        else:
+            st.area_chart(w_plot, height=300)
 
     st.divider()
     st.subheader("樣本內 vs 樣本外期間切分驗證（單一切分點：2017–2021 vs 2022–2026）")
@@ -570,7 +718,7 @@ with tab_perf:
         ]:
             if len(df_part) < 20:
                 continue
-            for s_col in all_strats:
+            for s_col in ["Robo_IVP_Trend", "Fixed_60_40", "SPY_Buy_Hold"]:
                 m = calc_metrics_raw(df_part[s_col])
                 split_rows.append({
                     "Period": period_name,
@@ -620,6 +768,8 @@ with tab_stress:
     sel_period = st.radio("選擇壓力區間", ["全部"] + periods, horizontal=True)
     show_stress = stress_df if sel_period == "全部" else stress_df[stress_df["Period"] == sel_period]
     st.dataframe(show_stress, use_container_width=True, hide_index=True)
+    if sel_period != "全部":
+        st.caption(f"焦點區間：{sel_period}（可至「回測績效與驗證」搭配懸停檢視前後淨值修復）。")
 
     st.divider()
     st.subheader("參數敏感度互動查詢")
@@ -641,7 +791,9 @@ with tab_stress:
         m2.metric("夏普比率 (Sharpe)", r["Sharpe"])
         m3.metric("最大回撤 (Max_DD)", r["Max_DD"])
 
-    st.dataframe(sens_df, use_container_width=True, hide_index=True)
+    sort_sens = st.toggle("依夏普比率排序敏感度表", value=False)
+    sens_show = sens_df.sort_values("Sharpe", ascending=False) if sort_sens and "Sharpe" in sens_df.columns else sens_df
+    st.dataframe(sens_show, use_container_width=True, hide_index=True)
 
     if ablation_df is not None and not ablation_df.empty:
         st.divider()
@@ -665,12 +817,14 @@ with tab_sim:
         f"Robo 實測 ({robo_cagr_pct:.2f}%)",
         f"60/40 實測 ({f6040_cagr_pct:.2f}%)",
         f"SPY 實測 ({spy_cagr_pct:.2f}%)",
+        "保守抗跌 (4.00%)",
         "自訂",
     ]
     rate_map = {
         preset_labels[0]: robo_cagr_pct,
         preset_labels[1]: f6040_cagr_pct,
         preset_labels[2]: spy_cagr_pct,
+        preset_labels[3]: 4.0,
     }
 
     if "sim_exp_cagr" not in st.session_state:
@@ -686,18 +840,31 @@ with tab_sim:
     col_ctrl, col_chart = st.columns([1.15, 1.85])
     with col_ctrl:
         st.radio("一鍵套用策略報酬假設", preset_labels, key="sim_preset", on_change=sync_rate_from_preset)
-        init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(float(clean_cfg.get("initial_capital", 100000))), 10000)
-        monthly_add = st.slider("每月投入金額 ($)", 0, 50000, 3000, 1000)
+        init_cap = st.slider("初始本金 ($)", 10000, 1000000, int(float(clean_cfg.get("initial_capital", 100000))), 10000, key="sim_init")
+        monthly_add = st.slider("每月投入金額 ($)", 0, 50000, 3000, 1000, key="sim_add")
         exp_cagr = st.slider("策略假設年化報酬率 (%)", 0.0, 20.0, step=0.01, key="sim_exp_cagr")
-        bench_cagr = st.slider("基準假設年化報酬率 (%)", 0.0, 20.0, float(f6040_cagr_pct), 0.01)
-        horizon_yrs = st.slider("投資期間（年）", 1, 30, 10, 1)
-        real_mode = st.toggle("扣除假設通膨 2%（實質購買力）", value=False)
+        bench_cagr = st.slider("基準假設年化報酬率 (%)", 0.0, 20.0, float(f6040_cagr_pct), 0.01, key="sim_bench")
+        horizon_yrs = st.slider("投資期間（年）", 1, 30, 10, 1, key="sim_yrs")
+        real_mode = st.toggle("扣除假設通膨 2%（實質購買力）", value=False, key="sim_real")
 
         with st.expander("簡化匯率與稅務估算（方向性參考）", expanded=False):
-            usd_twd = st.number_input("USD/TWD 匯率", min_value=25.0, max_value=40.0, value=32.5, step=0.1)
-            div_yield = st.slider("假設年化股息殖利率 (%)", 0.0, 6.0, 1.8, 0.1)
-            withholding_tax = st.slider("股息預扣稅率 (%)", 0.0, 30.0, 30.0, 1.0)
+            usd_twd = st.number_input("USD/TWD 匯率", min_value=25.0, max_value=40.0, value=32.5, step=0.1, key="sim_fx")
+            div_yield = st.slider("假設年化股息殖利率 (%)", 0.0, 6.0, 1.8, 0.1, key="sim_div")
+            withholding_tax = st.slider("股息預扣稅率 (%)", 0.0, 30.0, 30.0, 1.0, key="sim_tax")
         annual_drag_pct = (div_yield / 100.0) * (withholding_tax / 100.0) * 100.0
+
+        if st.button("一鍵還原模擬預設", use_container_width=True):
+            st.session_state["sim_preset"] = preset_labels[0]
+            st.session_state["sim_exp_cagr"] = float(robo_cagr_pct)
+            st.session_state["sim_init"] = int(float(clean_cfg.get("initial_capital", 100000)))
+            st.session_state["sim_add"] = 3000
+            st.session_state["sim_bench"] = float(f6040_cagr_pct)
+            st.session_state["sim_yrs"] = 10
+            st.session_state["sim_real"] = False
+            st.session_state["sim_fx"] = 32.5
+            st.session_state["sim_div"] = 1.8
+            st.session_state["sim_tax"] = 30.0
+            st.rerun()
 
     infl_rate = 0.02 if real_mode else 0.0
     pre_tax_strat_cagr = ((1.0 + exp_cagr / 100.0) / (1.0 + infl_rate) - 1.0) * 100.0
@@ -759,6 +926,13 @@ with tab_sim:
         k2.metric("期末中性 (50%)", f"${mc_df['中性 (50%)'].iloc[-1]:,.0f}", f"NT${mc_df['中性 (50%)'].iloc[-1] * usd_twd:,.0f}")
         k3.metric("期末樂觀 (90%)", f"${mc_df['樂觀 (90%)'].iloc[-1]:,.0f}", f"NT${mc_df['樂觀 (90%)'].iloc[-1] * usd_twd:,.0f}")
 
+        st.download_button(
+            "下載蒙地卡羅百分位表 (CSV)",
+            mc_df.reset_index().to_csv(index=False).encode("utf-8-sig"),
+            file_name="monte_carlo_percentiles.csv",
+            mime="text/csv",
+        )
+
         st.markdown("**規則式模擬結果自動解讀**")
         med_final = float(mc_df["中性 (50%)"].iloc[-1])
         p10_final = float(mc_df["悲觀 (10%)"].iloc[-1])
@@ -775,16 +949,47 @@ with tab_sim:
 with tab_custom:
     st.subheader("自訂投資組合（權重試算與歷史指標比較）")
 
+    p_col1, p_col2, p_col3, p_col4 = st.columns(4)
+    if p_col1.button("套用保守範本", use_container_width=True):
+        st.session_state.update({"cw_spy": 15, "cw_vxus": 10, "cw_ief": 35, "cw_gld": 15, "cw_shv": 25})
+        st.rerun()
+    if p_col2.button("套用穩健範本", use_container_width=True):
+        st.session_state.update({"cw_spy": 35, "cw_vxus": 15, "cw_ief": 25, "cw_gld": 10, "cw_shv": 15})
+        st.rerun()
+    if p_col3.button("套用積極範本", use_container_width=True):
+        st.session_state.update({"cw_spy": 50, "cw_vxus": 25, "cw_ief": 10, "cw_gld": 10, "cw_shv": 5})
+        st.rerun()
+    if p_col4.button("按比例正規化為 100%", use_container_width=True):
+        vals = [
+            st.session_state.get("cw_spy", 40),
+            st.session_state.get("cw_vxus", 20),
+            st.session_state.get("cw_ief", 20),
+            st.session_state.get("cw_gld", 10),
+            st.session_state.get("cw_shv", 10),
+        ]
+        s_val = sum(vals)
+        if s_val > 0:
+            scaled = [int(round(v * 100.0 / s_val)) for v in vals]
+            scaled[0] += 100 - sum(scaled)
+            st.session_state.update({
+                "cw_spy": scaled[0],
+                "cw_vxus": scaled[1],
+                "cw_ief": scaled[2],
+                "cw_gld": scaled[3],
+                "cw_shv": scaled[4],
+            })
+            st.rerun()
+
     col_w1, col_w2, col_w3, col_w4, col_w5 = st.columns(5)
-    w_spy = col_w1.slider("SPY 股票 (%)", 0, 100, 40, 5)
-    w_vxus = col_w2.slider("VXUS 國際股 (%)", 0, 100, 20, 5)
-    w_ief = col_w3.slider("IEF 美國公債 (%)", 0, 100, 20, 5)
-    w_gld = col_w4.slider("GLD 黃金 (%)", 0, 100, 10, 5)
-    w_shv = col_w5.slider("SHV 短債 (%)", 0, 100, 10, 5)
+    w_spy = col_w1.slider("SPY 股票 (%)", 0, 100, 40, 5, key="cw_spy")
+    w_vxus = col_w2.slider("VXUS 國際股 (%)", 0, 100, 20, 5, key="cw_vxus")
+    w_ief = col_w3.slider("IEF 美國公債 (%)", 0, 100, 20, 5, key="cw_ief")
+    w_gld = col_w4.slider("GLD 黃金 (%)", 0, 100, 10, 5, key="cw_gld")
+    w_shv = col_w5.slider("SHV 短債 (%)", 0, 100, 10, 5, key="cw_shv")
 
     total_w = w_spy + w_vxus + w_ief + w_gld + w_shv
     if total_w != 100:
-        st.error(f"配置總計為 {total_w}%，請調整至 100% 後再進行比較。")
+        st.error(f"配置總計為 {total_w}%，請調整至 100% 或按上方「按比例正規化為 100%」。")
     else:
         st.success("配置總計 100%，比例正確。")
         w_vec = np.array([w_spy, w_vxus, w_ief, w_gld, w_shv], dtype=float) / 100.0
@@ -816,6 +1021,10 @@ with tab_custom:
         m_b.metric("年化波動度", f"{approx_vol:.2%}")
         m_c.metric("夏普比率", f"{approx_sharpe:.2f}")
         m_d.metric("最大回撤 (MDD)", f"{approx_mdd:.2%}")
+        st.caption(
+            f"參考對齊：Robo 實測波動度 {raw_robo['vol']:.2%}、夏普 {raw_robo['sharpe']:.2f}；"
+            "若自訂波動度明顯高於 Robo，建議搭配濾網或提高短債比重。"
+        )
 
 # ==================== Tab 7: 稽核、參數與邊界（單層主視角＋折疊工具） ====================
 with tab_audit:
@@ -825,13 +1034,19 @@ with tab_audit:
         if has_walk_forward
         else "目前僅提供單一切分點（2017–2021 vs 2022–2026）對照，尚未納入滾動 Walk-Forward 驗證輸出。"
     )
+    ml_note = (
+        "已載入離線 `ml_regime_overlay.csv`，可於回測分頁疊加 `Robo_ML_Regime` 對照。"
+        if has_ml_overlay
+        else "未偵測到離線 `ml_regime_overlay.csv`；目前維持純規則式 IVP + 120MA。"
+    )
     st.markdown(
         f"- **價格資料：** 採用 `yfinance` 提供之還原股息與分割後的調整後收盤價（Adjusted Close），回測區間截至 `{DATA_CUTOFF}`。\n"
         "- **執行時點：** 訊號依當日收盤價計算、次一交易日執行（`signal_date < exec_date`），避免前視偏誤。\n"
         "- **再平衡門檻：** 依設定之偏離門檻（`±5%`）檢視是否調整，控制換手率。\n"
         "- **現金部位：** 短債／現金部位以 `SHV` 代理，未另外疊加外部活存利率。\n"
         "- **交易成本與稅務：** 手續費與滑價各設 `0.05%`（交易稽核總額已含滑價）；模擬器提供簡化股息預扣稅與 USD/TWD 換算估算，非實際個人稅務結果。\n"
-        f"- **驗證範圍：** {wf_note}"
+        f"- **驗證範圍：** {wf_note}\n"
+        f"- **ML 擴充狀態：** {ml_note}"
     )
 
     st.divider()
@@ -851,10 +1066,12 @@ with tab_audit:
         )
         t_df = trades_df.copy() if "Robo" in src else fixed_trades_df.copy()
 
+        q_side = st.radio("快捷方向篩選", ["全部", "僅 BUY", "僅 SELL"], horizontal=True)
         col_a, col_b, col_c = st.columns(3)
         tickers_avail = sorted(t_df["ticker"].unique().tolist())
         sel_tickers = col_a.multiselect("篩選標的", tickers_avail, default=tickers_avail)
-        sel_side = col_b.multiselect("篩選買賣方向", ["BUY", "SELL"], default=["BUY", "SELL"])
+        default_sides = ["BUY", "SELL"] if q_side == "全部" else (["BUY"] if q_side == "僅 BUY" else ["SELL"])
+        sel_side = col_b.multiselect("篩選買賣方向", ["BUY", "SELL"], default=default_sides)
         years_avail = sorted(t_df["exec_date"].astype(str).str[:4].unique().tolist())
         sel_years = col_c.multiselect("篩選年份", years_avail, default=years_avail)
         reason_kw = st.text_input("搜尋交易原因關鍵字（選填）", "")
