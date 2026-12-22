@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.6-ssot-aligned"
+APP_VERSION = "v3.7-charts-locked"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -79,6 +79,12 @@ PLOTLY_CONFIG = {
     "scrollZoom": False,
     "displayModeBar": True,
     "modeBarButtonsToRemove": ["select2d", "lasso2d"],
+}
+
+LOCKED_PLOTLY_CONFIG = {
+    "scrollZoom": False,
+    "displayModeBar": False,
+    "doubleClick": False,
 }
 
 st.set_page_config(
@@ -576,12 +582,13 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
         barmode="group",
         height=320,
         margin=dict(l=12, r=12, t=24, b=12),
-        yaxis_title="年度報酬 (%)",
+        xaxis=dict(fixedrange=True),
+        yaxis=dict(title="年度報酬 (%)", fixedrange=True),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#FFFFFF",
     )
-    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
+    st.plotly_chart(fig, use_container_width=True, config=LOCKED_PLOTLY_CONFIG)
 
 
 def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
@@ -648,22 +655,39 @@ def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
         height=400,
         hovermode="x unified",
         margin=dict(l=12, r=12, t=28, b=12),
+        xaxis=dict(fixedrange=True),
+        yaxis=dict(title=y_title, fixedrange=True),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        yaxis_title=y_title,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#FFFFFF",
     )
-    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
+    st.plotly_chart(fig, use_container_width=True, config=LOCKED_PLOTLY_CONFIG)
 
 
 def render_plotly_weights(w_df: pd.DataFrame):
-    w_df = w_df.copy()
-    # 若 weights_history.csv 僅含 4 檔或未含 SHV，補齊殘差至 100%，確保堆疊圖與 0–100% 標題一致
-    if "SHV" not in w_df.columns:
-        w_df["SHV"] = (100.0 - w_df.sum(axis=1)).clip(lower=0.0)
-    if not HAS_PLOTLY or go is None:
-        st.area_chart(w_df, height=300)
+    if w_df is None or w_df.empty:
+        st.info("無權重資料可供繪製。")
         return
+
+    w_df = w_df.copy().fillna(0.0).clip(lower=0.0)
+    if float(w_df.max().max()) <= 1.5:
+        w_df = w_df * 100.0
+
+    if "SHV" not in w_df.columns:
+        row_sums = w_df.sum(axis=1)
+        w_df["SHV"] = (100.0 - row_sums).clip(lower=0.0)
+
+    ordered_cols = [c for c in ["SPY", "VXUS", "IEF", "GLD", "SHV"] if c in w_df.columns] + [
+        c for c in w_df.columns if c not in ["SPY", "VXUS", "IEF", "GLD", "SHV"]
+    ]
+    w_df = w_df[ordered_cols]
+    row_totals = w_df.sum(axis=1).replace(0.0, np.nan)
+    w_df = w_df.div(row_totals, axis=0).mul(100.0).fillna(0.0)
+
+    if not HAS_PLOTLY or go is None:
+        st.area_chart(w_df, height=320)
+        return
+
     fig = go.Figure()
     for col in w_df.columns:
         fig.add_trace(
@@ -673,17 +697,28 @@ def render_plotly_weights(w_df: pd.DataFrame):
                 mode="lines",
                 name=col,
                 stackgroup="one",
+                groupnorm="percent",
+                line=dict(width=0.8, color=ASSET_COLORS.get(col, "#64748B")),
+                fillcolor=ASSET_COLORS.get(col, "#64748B"),
+                hovertemplate=f"{col}: %{{y:.1f}}%<extra></extra>",
             )
         )
     fig.update_layout(
-        height=310,
+        height=320,
         hovermode="x unified",
         margin=dict(l=12, r=12, t=20, b=12),
-        yaxis=dict(title="權重 (%)", range=[0, 100]),
+        xaxis=dict(fixedrange=True),
+        yaxis=dict(
+            title="權重 (%)",
+            range=[0, 100],
+            ticksuffix="%",
+            fixedrange=True,
+        ),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#FFFFFF",
     )
-    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
+    st.plotly_chart(fig, use_container_width=True, config=LOCKED_PLOTLY_CONFIG)
 
 
 def enrich_with_trade_cost_cols(
@@ -1246,7 +1281,7 @@ with tab_perf:
 
         st.divider()
         st.subheader("各年度報酬對照（Calendar Year Returns）")
-        st.caption(f"口徑說明：2026 年資料僅至 **{DATA_CUTOFF}**（11 月底），非完整年度，故幅度較低屬正常現象。")
+        st.caption(f"口徑說明：2026 年資料僅至 **{DATA_CUTOFF}**（11 月底），非完整年度，故幅度較低屬正常現象；圖表已鎖定軸向防捲動縮放。")
         render_annual_returns_chart(combined_nav[valid_cols], label_map)
     else:
         st.warning("請至少勾選一項策略。")
@@ -1254,9 +1289,9 @@ with tab_perf:
     if weights_df is not None and not weights_df.empty:
         st.divider()
         st.subheader("五檔資產權重變化（堆疊面積圖，0–100%）")
-        w_plot = weights_df.loc[str(date_range[0]):str(date_range[1])].resample("ME").last().fillna(0.0) * 100.0
+        w_plot = weights_df.loc[str(date_range[0]):str(date_range[1])].resample("ME").last().fillna(0.0)
         render_plotly_weights(w_plot)
-        st.caption("若原始 weights_history.csv 未含 SHV 欄，已自動以 `100% - 其餘資產總和` 補齊殘差，確保縱軸固定 0–100%。")
+        st.caption("已逐列歸一化至精準 100% 並補齊 SHV 殘差，縱軸固定 0–100% 且鎖定軸向防捲動漂移。")
 
     st.divider()
     st.subheader("樣本內 vs 樣本外期間切分驗證（單一切分點：2017–2021 vs 2022–2026）")
@@ -1648,7 +1683,7 @@ with tab_custom:
         cur_weights = [w_spy, w_vxus, w_ief, w_gld, w_shv]
         m_custom = calc_custom_weights_metrics(cur_weights)
         st.caption(
-            "已採用 `asset_returns.csv` 真實歷史日報酬與共變數計算。"
+            "已採用 `asset_returns.csv` 歷史日報酬加權回測計算（非共變數最佳化）。"
             if m_custom["exact"]
             else "未偵測到 `asset_returns.csv`，目前以基準報酬與波動度作簡化近似試算。"
         )
