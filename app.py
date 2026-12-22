@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v2.9"
+APP_VERSION = "v2.9.1"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -98,6 +98,9 @@ st.markdown(
     div[data-testid="stMetricLabel"] > div {
         font-weight: 600;
         color: #475569;
+    }
+    div[data-testid="stMetricValue"] > div {
+        font-size: clamp(1.15rem, 1.5vw, 1.55rem);
     }
     .kpi-sub {
         margin-top: -0.45rem;
@@ -515,22 +518,7 @@ tab_quiz, tab_rec, tab_perf, tab_stress, tab_sim, tab_custom, tab_audit = st.tab
 # ==================== Tab 1: 風險評估（10 題 + Demo 快捷鍵） ====================
 with tab_quiz:
     st.subheader("投資人風險屬性問卷（10 題）")
-    st.caption("請依實際情況作答，總分 10～40 分；上台展示也可使用右側快捷鍵一秒套用示範。")
-
-    q_col, p_col = st.columns([1, 1, 1, 1])
-    if q_col.button("套用保守範例", use_container_width=True):
-        apply_quiz_preset("保守型")
-        st.rerun()
-    if p_col.button("套用穩健範例", use_container_width=True):
-        apply_quiz_preset("穩健型")
-        st.rerun()
-    if q_col.button("套用積極範例", use_container_width=True) if False else False:
-        pass
-    col_d3, col_d4 = st.columns([1, 1])
-    with q_col:
-        st.empty()
-    with p_col:
-        st.empty()
+    st.caption("請依實際情況作答，總分 10～40 分；上台展示也可使用下方快捷鍵一秒套用示範。")
 
     b1, b2, b3, b4 = st.columns(4)
     if b1.button("保守型示範", use_container_width=True):
