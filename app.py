@@ -36,7 +36,7 @@ def find_file(filename: str) -> Path | None:
 
 DATA_DIR = resolve_data_dir()
 
-APP_VERSION = "v3.4-roadmap-ready"
+APP_VERSION = "v3.5-roadmap-verified"
 DATA_CUTOFF = "2026-11-30"
 REPO_URL = "https://github.com/williamli0302/robo-advisor-demo"
 
@@ -223,6 +223,7 @@ def load_artifacts() -> dict:
         "walk_forward_nav.csv",
         "asset_returns.csv",
         "ml_regime_overlay.csv",
+        "iteration_roadmap.csv",
     ]
     paths = {name: find_file(name) for name in optional_names}
     status = {name: (p is not None) for name, p in paths.items()}
@@ -267,6 +268,11 @@ def load_artifacts() -> dict:
         "wf_nav_df": wf_nav_df,
         "asset_ret_df": asset_ret_df,
         "ml_overlay_df": ml_overlay_df,
+        "roadmap_csv_df": (
+            pd.read_csv(paths["iteration_roadmap.csv"])
+            if paths["iteration_roadmap.csv"]
+            else None
+        ),
         "file_status": status,
     }
 
@@ -290,6 +296,7 @@ wf_summary_df = artifacts["wf_summary_df"]
 wf_nav_df = artifacts["wf_nav_df"]
 asset_ret_df = artifacts["asset_ret_df"]
 ml_overlay_df = artifacts["ml_overlay_df"]
+roadmap_csv_df = artifacts["roadmap_csv_df"]
 file_status = artifacts["file_status"]
 
 required_nav_cols = ["Robo_IVP_Trend", "Fixed_60_40", "SPY_Buy_Hold"]
@@ -499,8 +506,8 @@ def calc_custom_weights_metrics(w_pct: list[int]) -> dict:
 
 
 def render_donut_chart(weight_dict: dict, title: str):
-    if not HAS_PLOTLY:
-        st.bar_chart(pd.Series(weight_dict, name="權重 (%)"))
+    if not HAS_PLOTLY or go is None:
+        st.bar_chart(pd.Series(weight_dict, name="權重 (%)"), height=260)
         return
     labels = [TICKER_NAMES.get(k, k) for k in weight_dict.keys()]
     values = list(weight_dict.values())
@@ -535,8 +542,8 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
     annual = yr_ends.pct_change().dropna(how="all") * 100.0
     idx_labels = ["2026 (至11月底)" if ts.year == 2026 else str(ts.year) for ts in annual.index]
     annual.index = idx_labels
-    if not HAS_PLOTLY:
-        st.bar_chart(annual, height=300)
+    if not HAS_PLOTLY or go is None:
+        st.bar_chart(annual.rename(columns=label_map), height=300)
         return
     palette = {
         "Robo_IVP_Trend": "#1D4ED8",
@@ -570,6 +577,15 @@ def render_annual_returns_chart(df: pd.DataFrame, label_map: dict):
 
 
 def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
+    if not HAS_PLOTLY or go is None:
+        sub = df.rename(columns=label_map)
+        if mode == "回撤幅度 (%)":
+            st.area_chart((sub / sub.cummax() - 1.0) * 100.0, height=380)
+        elif mode == "起點歸一化 (=100)":
+            st.line_chart(sub.div(sub.iloc[0]).mul(100.0), height=380)
+        else:
+            st.line_chart(sub, height=380)
+        return
     fig = go.Figure()
     palette = {
         "Robo_IVP_Trend": "#1D4ED8",
@@ -633,6 +649,12 @@ def render_plotly_perf(df: pd.DataFrame, mode: str, label_map: dict):
 
 
 def render_plotly_weights(w_df: pd.DataFrame):
+    w_df = w_df.copy()
+    if "SHV" not in w_df.columns:
+        w_df["SHV"] = (100.0 - w_df.sum(axis=1)).clip(lower=0.0)
+    if not HAS_PLOTLY or go is None:
+        st.area_chart(w_df, height=300)
+        return
     fig = go.Figure()
     for col in w_df.columns:
         fig.add_trace(
@@ -648,11 +670,113 @@ def render_plotly_weights(w_df: pd.DataFrame):
         height=310,
         hovermode="x unified",
         margin=dict(l=12, r=12, t=20, b=12),
-        yaxis_title="權重 (%)",
+        yaxis=dict(title="權重 (%)", range=[0, 100]),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#FFFFFF",
     )
     st.plotly_chart(fig, use_container_width=True)
+
+
+def build_roadmap_table(roadmap_df: pd.DataFrame | None, base_cost_fallback: float) -> pd.DataFrame:
+    if roadmap_df is not None and not roadmap_df.empty:
+        base = roadmap_df.iloc[0]
+
+        def p_pct(val) -> float:
+            return float(str(val).replace("%", "").strip())
+
+        b_cagr = p_pct(base["net_cagr"])
+        b_mdd = p_pct(base["max_dd"])
+        b_sh = float(base["sharpe"])
+        b_oos = float(base["oos_sharpe"])
+        b_wf = p_pct(base["wf_8win_pass"])
+
+        rows = []
+        for idx, r in roadmap_df.iterrows():
+            cagr = p_pct(r["net_cagr"])
+            mdd = p_pct(r["max_dd"])
+            sh = float(r["sharpe"])
+            oos = float(r["oos_sharpe"])
+            wf = p_pct(r["wf_8win_pass"])
+
+            c1 = (cagr > b_cagr) or (sh > b_sh)
+            c2 = mdd >= (b_mdd - 1.0)
+            c3 = oos >= b_oos
+            c4 = wf >= b_wf
+            passed = c1 and c2 and c3 and c4
+
+            if idx == 0:
+                verdict = "主線錨點"
+            elif "Ablation" in str(r["candidate"]):
+                verdict = "拆解對照（不直接升主線）"
+            elif passed:
+                verdict = "四項全過 → 建議採用"
+            else:
+                missing = [
+                    lbl
+                    for lbl, ok in [("淨報酬/夏普", c1), ("回撤", c2), ("OOS", c3), ("WF", c4)]
+                    if not ok
+                ]
+                verdict = f"未過關（缺：{','.join(missing)}）"
+
+            rows.append({
+                "候選方案": r["candidate"],
+                "交易筆數": int(r["trades_count"]),
+                "年化換手": r["ann_turnover"],
+                "累計成本": f"${float(r['total_cost_usd']):,.0f}",
+                "淨 CAGR": r["net_cagr"],
+                "MDD": r["max_dd"],
+                "夏普": f"{sh:.2f}",
+                "OOS 夏普": f"{oos:.2f}",
+                "WF 8窗": r["wf_8win_pass"],
+                "四項全過": "—" if idx == 0 else ("✅" if passed else "❌"),
+                "判定": verdict,
+            })
+        return pd.DataFrame(rows)
+
+    return pd.DataFrame([
+        {
+            "優先序": "第一優先（零風險增效）",
+            "候選方案": "門檻 ±5% → ±8% 或季頻檢查",
+            "交易筆數": "待回測",
+            "年化換手": "待回測",
+            "累計成本": f"基準 ${base_cost_fallback:,.0f} → 預期下降",
+            "淨 CAGR": "待回測",
+            "MDD": "待回測",
+            "夏普": "待回測",
+            "OOS 夏普": "待回測",
+            "WF 8窗": "待回測",
+            "四項全過": "—",
+            "判定": "請放入 iteration_roadmap.csv",
+        },
+        {
+            "優先序": "第二優先（小改邏輯）",
+            "候選方案": "SHV 上限 30% → 40%",
+            "交易筆數": "待回測",
+            "年化換手": "待回測",
+            "累計成本": "待回測",
+            "淨 CAGR": "待回測",
+            "MDD": "待回測",
+            "夏普": "待回測",
+            "OOS 夏普": "待回測",
+            "WF 8窗": "待回測",
+            "四項全過": "—",
+            "判定": "請放入 iteration_roadmap.csv",
+        },
+        {
+            "優先序": "第三優先（規則微調）",
+            "候選方案": "均線 120 日 → 200 日或漸進減碼",
+            "交易筆數": "待回測",
+            "年化換手": "待回測",
+            "累計成本": "待回測",
+            "淨 CAGR": "待回測",
+            "MDD": "待回測",
+            "夏普": "待回測",
+            "OOS 夏普": "待回測",
+            "WF 8窗": "待回測",
+            "四項全過": "—",
+            "判定": "請放入 iteration_roadmap.csv",
+        },
+    ])
 
 
 clean_cfg = sanitize_config(cfg)
@@ -1060,14 +1184,7 @@ with tab_perf:
     if sel_strats:
         valid_cols = [c for c in sel_strats if c in combined_nav.columns]
         sub_nav = combined_nav.loc[str(date_range[0]):str(date_range[1]), valid_cols]
-        if HAS_PLOTLY:
-            render_plotly_perf(sub_nav, mode=chart_mode, label_map=label_map)
-        elif chart_mode == "回撤幅度 (%)":
-            st.area_chart((sub_nav / sub_nav.cummax() - 1.0) * 100.0, height=380)
-        elif chart_mode == "起點歸一化 (=100)":
-            st.line_chart(sub_nav.div(sub_nav.iloc[0]).mul(100.0), height=380)
-        else:
-            st.line_chart(sub_nav, height=380)
+        render_plotly_perf(sub_nav, mode=chart_mode, label_map=label_map)
 
         st.subheader("所選區間績效與抗跌指標比較表")
         comp_rows = []
@@ -1097,12 +1214,9 @@ with tab_perf:
 
     if weights_df is not None and not weights_df.empty:
         st.divider()
-        st.subheader("五檔資產權重變化（堆疊面積圖）")
+        st.subheader("五檔資產權重變化（堆疊面積圖，0–100%）")
         w_plot = weights_df.loc[str(date_range[0]):str(date_range[1])].resample("ME").last().fillna(0.0) * 100.0
-        if HAS_PLOTLY:
-            render_plotly_weights(w_plot)
-        else:
-            st.area_chart(w_plot, height=300)
+        render_plotly_weights(w_plot)
 
     st.divider()
     st.subheader("樣本內 vs 樣本外期間切分驗證（單一切分點：2017–2021 vs 2022–2026）")
@@ -1229,50 +1343,9 @@ with tab_stress:
     st.dataframe(sens_show, use_container_width=True, hide_index=True)
 
     st.divider()
-    st.subheader("分級迭代路線與驗證門檻（Roadmap）")
-    roadmap_df = pd.DataFrame([
-        {
-            "優先序": "第一優先（零風險增效）",
-            "候選方案": "門檻 ±5% → ±8% 或季頻檢查",
-            "交易筆數": "待回測",
-            "累計成本": f"基準 ${total_robo_fee:,.0f} → 預期下降",
-            "預期報酬／回撤": "報酬幾乎不變、淨績效上升",
-            "必要驗證": "新舊對照表（筆數、成本、報酬、回撤四欄並排）",
-        },
-        {
-            "優先序": "第二優先（小改邏輯）",
-            "候選方案": "SHV 上限 30% → 40%",
-            "交易筆數": "待回測",
-            "累計成本": "待回測",
-            "預期報酬／回撤": "拆解表已示無上限較佳，40% 為折衷",
-            "必要驗證": "樣本外（OOS）確認無衰減",
-        },
-        {
-            "優先序": "第三優先（規則微調）",
-            "候選方案": "均線 120 日 → 200 日或漸進減碼",
-            "交易筆數": "待回測",
-            "累計成本": "待回測",
-            "預期報酬／回撤": "敏感度示 200 日略高、回撤略淺",
-            "必要驗證": "Walk-Forward 8 窗重跑，排除挑參數",
-        },
-        {
-            "優先序": "加新零件（完整驗證）",
-            "候選方案": "波動率目標化（超標降曝險）",
-            "交易筆數": "待回測",
-            "累計成本": "待回測",
-            "預期報酬／回撤": "預期夏普提升",
-            "必要驗證": "敏感度 + 樣本外，缺一不可",
-        },
-        {
-            "優先序": "加新零件（完整驗證）",
-            "候選方案": "動能因子（12M 動能排序加權）",
-            "交易筆數": "預期上升",
-            "累計成本": "預期上升",
-            "預期報酬／回撤": "毛報酬升，須扣成本算淨效果",
-            "必要驗證": "報酬增量與新增成本合併核算",
-        },
-    ])
-    st.dataframe(roadmap_df, use_container_width=True, hide_index=True)
+    st.subheader("分級迭代路線與驗證門檻（Roadmap｜四項全過才採用）")
+    roadmap_table_df = build_roadmap_table(roadmap_csv_df, total_robo_fee)
+    st.dataframe(roadmap_table_df, use_container_width=True, hide_index=True)
 
     st.caption(
         "明確不做（紅線）：(1) 試參數到報酬最高（防過度配適）；"
